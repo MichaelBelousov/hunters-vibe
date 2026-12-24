@@ -1,0 +1,92 @@
+using Bounty.Core.World;
+using Godot;
+
+namespace Bounty;
+
+/// Per-tile light that floods through air and dies inside rock, so dug tunnels, lava and muzzle flashes all light correctly.
+public sealed class LightMap
+{
+    readonly TileGrid _g;
+    readonly Vector3[] _l;
+    readonly byte[] _px;
+    readonly Vector3 _ambient;
+    readonly Image _img;
+    public readonly ImageTexture Tex;
+
+    public LightMap(TileGrid g, Vector3 ambient)
+    {
+        _g = g;
+        _ambient = ambient;
+        _l = new Vector3[g.W * g.H];
+        _px = new byte[g.W * g.H * 4];
+        _img = Image.CreateEmpty(g.W, g.H, false, Image.Format.Rgba8);
+        Tex = ImageTexture.CreateFromImage(_img);
+    }
+
+    public void Begin()
+    {
+        for (int i = 0; i < _l.Length; i++)
+        {
+            Cell c = _g.Cells[i];
+            Vector3 v = _ambient;
+            if (c.Fluid == Fluid.Lava) v = new Vector3(1.25f, 0.55f, 0.2f);
+            if (c.Fire > 0) v = new Vector3(1.35f, 0.75f, 0.3f);
+            if (c.Mat == Mat.Crystal) v = v.Max(new Vector3(0.42f, 0.2f, 0.5f));
+            _l[i] = v;
+        }
+    }
+
+    public void Add(Vector2 at, Color c, float power)
+    {
+        int x = (int)(at.X / 8), y = (int)(at.Y / 8);
+        if (!_g.In(x, y)) return;
+        int i = y * _g.W + x;
+        _l[i] = _l[i].Max(new Vector3(c.R, c.G, c.B) * power);
+    }
+
+    void Pull(int i, int j, float keep) => _l[i] = _l[i].Max(_l[j] * keep);
+
+    public void Finish()
+    {
+        int w = _g.W, h = _g.H;
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                float k = Keep(i);
+                if (x > 0) Pull(i, i - 1, k);
+                if (y > 0) Pull(i, i - w, k);
+                if (x > 0 && y > 0) Pull(i, i - w - 1, k * k * 1.03f);
+                if (x < w - 1 && y > 0) Pull(i, i - w + 1, k * k * 1.03f);
+            }
+            for (int y = h - 1; y >= 0; y--)
+            for (int x = w - 1; x >= 0; x--)
+            {
+                int i = y * w + x;
+                float k = Keep(i);
+                if (x < w - 1) Pull(i, i + 1, k);
+                if (y < h - 1) Pull(i, i + w, k);
+                if (x < w - 1 && y < h - 1) Pull(i, i + w + 1, k * k * 1.03f);
+                if (x > 0 && y < h - 1) Pull(i, i + w - 1, k * k * 1.03f);
+            }
+        }
+        for (int i = 0; i < _l.Length; i++)
+        {
+            _px[i * 4] = (byte)(Math.Clamp(_l[i].X, 0, 1) * 255);
+            _px[i * 4 + 1] = (byte)(Math.Clamp(_l[i].Y, 0, 1) * 255);
+            _px[i * 4 + 2] = (byte)(Math.Clamp(_l[i].Z, 0, 1) * 255);
+            _px[i * 4 + 3] = 255;
+        }
+        _img.SetData(w, h, false, Image.Format.Rgba8, _px);
+        Tex.Update(_img);
+    }
+
+    float Keep(int i)
+    {
+        Cell c = _g.Cells[i];
+        if (c.Fluid == Fluid.Water) return 0.86f;
+        return !Mats.Has(c.Mat, MatFlags.Solid) || c.Mat == Mat.Glass ? 0.94f : c.Mat is Mat.Ice or Mat.Crystal ? 0.82f : 0.74f;
+    }
+}

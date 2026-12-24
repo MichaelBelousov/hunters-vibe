@@ -1,0 +1,590 @@
+using Bounty.Core;
+using Bounty.Core.Art;
+using Bounty.Core.Net;
+using Bounty.Core.Sim;
+using Bounty.Core.World;
+using Godot;
+using Side = Bounty.Core.World.Side;
+using Theme = Bounty.Core.World.Theme;
+using V2 = System.Numerics.Vector2;
+
+namespace Bounty;
+
+public partial class Canvas : Node2D
+{
+    public Action<Canvas>? Paint;
+    public override void _Draw() => Paint?.Invoke(this);
+}
+
+/// Draws the room the client is in. Layers, back to front: backdrop, terrain, entities, fluids and fire, light, glow.
+public partial class WorldView : Node2D
+{
+    const int Chunk = 16, T = TileGrid.Tile;
+    public static readonly Vector2 View = new(480, 270);
+
+    sealed class ChunkTex
+    {
+        public required byte[] Px;
+        public required Image Img;
+        public required ImageTexture Tex;
+        public bool Dirty;
+    }
+
+    struct Particle
+    {
+        public Vector2 Pos, Vel;
+        public float Life, Max, Gravity, Size;
+        public Color Color;
+        public bool Glow;
+    }
+
+    sealed class Live
+    {
+        public Fx Fx;
+        public float Age;
+        public int Seed;
+    }
+
+    static readonly Dictionary<Theme, ImageTexture> Backdrops = new();
+
+    readonly GameClient _c;
+    ClientRoom? _room;
+    ChunkTex[,] _chunks = new ChunkTex[0, 0];
+    TerrainPainter _painter = null!;
+    LightMap _light = null!;
+    byte[] _cellPx = Array.Empty<byte>();
+    Image _cellImg = null!;
+    ImageTexture _cellTex = null!;
+    readonly List<Particle> _parts = new();
+    readonly List<Live> _live = new();
+    readonly Random _rand = new(5);
+    Canvas _back = null!, _terrain = null!, _ents = null!, _glow = null!;
+    Sprite2D _fluid = null!, _dark = null!;
+    float _time, _shake, _fade;
+    Vector2 _cam;
+    bool _snapCam = true;
+
+    public WorldView(GameClient c) => _c = c;
+    public Vector2 Mouse { get; set; }
+    public Vector2 CameraOrigin => _cam;
+
+    static Vector2 G(V2 v) => new(v.X, v.Y);
+
+    public override void _Ready()
+    {
+        _back = Layer(PaintBack);
+        _back.TextureRepeat = TextureRepeatEnum.Enabled;
+        _terrain = Layer(PaintTerrain);
+        _ents = Layer(PaintEntities);
+        _fluid = Overlay("fluid");
+        _dark = Overlay("light");
+        _glow = Layer(PaintGlow);
+    }
+
+    Canvas Layer(Action<Canvas> paint)
+    {
+        var n = new Canvas { Paint = paint };
+        AddChild(n);
+        return n;
+    }
+
+    Sprite2D Overlay(string shader)
+    {
+        var s = new Sprite2D
+        {
+            Centered = false, Scale = new Vector2(T, T),
+            Material = new ShaderMaterial { Shader = GD.Load<Shader>($"res://src/shaders/{shader}.gdshader") },
+        };
+        AddChild(s);
+        return s;
+    }
+
+    static Vector3 Ambient(Theme t) => t switch
+    {
+        Theme.Base => new Vector3(0.36f, 0.38f, 0.46f),
+        Theme.Magma => new Vector3(0.42f, 0.28f, 0.27f),
+        Theme.Ice => new Vector3(0.34f, 0.42f, 0.55f),
+        Theme.Fungal => new Vector3(0.28f, 0.42f, 0.38f),
+        _ => new Vector3(0.33f, 0.33f, 0.46f),
+    };
+
+    void Load(ClientRoom room)
+    {
+        _room = room;
+        TileGrid g = room.Grid;
+        _painter = new TerrainPainter(room.Theme, Rng.Hash(17, room.World, room.Id));
+        _light = new LightMap(g, Ambient(room.Theme));
+        _chunks = new ChunkTex[(g.W + Chunk - 1) / Chunk, (g.H + Chunk - 1) / Chunk];
+        for (int cy = 0; cy < _chunks.GetLength(1); cy++)
+        for (int cx = 0; cx < _chunks.GetLength(0); cx++)
+        {
+            var px = new byte[Chunk * T * Chunk * T * 4];
+            for (int y = 0; y < Chunk; y++)
+            for (int x = 0; x < Chunk; x++)
+                if (g.In(cx * Chunk + x, cy * Chunk + y)) _painter.Tile(g, cx * Chunk + x, cy * Chunk + y, px, Chunk * T, x * T, y * T);
+            Image img = Image.CreateFromData(Chunk * T, Chunk * T, false, Image.Format.Rgba8, px);
+            _chunks[cx, cy] = new ChunkTex { Px = px, Img = img, Tex = ImageTexture.CreateFromImage(img) };
+        }
+        _cellPx = new byte[g.W * g.H * 4];
+        _cellImg = Image.CreateEmpty(g.W, g.H, false, Image.Format.Rgba8);
+        _cellTex = ImageTexture.CreateFromImage(_cellImg);
+        UploadCells();
+        _fluid.Texture = _cellTex;
+        var fm = (ShaderMaterial)_fluid.Material;
+        fm.SetShaderParameter("cells", _cellTex);
+        fm.SetShaderParameter("tiles", new Vector2(g.W, g.H));
+        _dark.Texture = _light.Tex;
+        var lm = (ShaderMaterial)_dark.Material;
+        lm.SetShaderParameter("light", _light.Tex);
+        lm.SetShaderParameter("pixels", new Vector2(g.W * T, g.H * T));
+        _parts.Clear();
+        _live.Clear();
+        _snapCam = true;
+        _fade = 1;
+    }
+
+    void UploadCells()
+    {
+        TileGrid g = _room!.Grid;
+        for (int i = 0; i < g.Cells.Length; i++)
+        {
+            Cell c = g.Cells[i];
+            _cellPx[i * 4] = (byte)c.Fluid;
+            _cellPx[i * 4 + 1] = c.Level;
+            _cellPx[i * 4 + 2] = c.Fire;
+            _cellPx[i * 4 + 3] = 255;
+        }
+        _cellImg.SetData(g.W, g.H, false, Image.Format.Rgba8, _cellPx);
+        _cellTex.Update(_cellImg);
+    }
+
+    void ApplyTiles()
+    {
+        if (_c.ChangedTiles.Count == 0) return;
+        TileGrid g = _room!.Grid;
+        foreach (int i in _c.ChangedTiles)
+        {
+            int tx = i % g.W, ty = i / g.W;
+            for (int y = ty - 2; y <= ty + 2; y++)
+            for (int x = tx - 2; x <= tx + 2; x++)
+            {
+                if (!g.In(x, y)) continue;
+                ChunkTex c = _chunks[x / Chunk, y / Chunk];
+                _painter.Tile(g, x, y, c.Px, Chunk * T, x % Chunk * T, y % Chunk * T);
+                c.Dirty = true;
+            }
+        }
+        _c.ChangedTiles.Clear();
+        foreach (ChunkTex c in _chunks)
+        {
+            if (!c.Dirty) continue;
+            c.Dirty = false;
+            c.Img.SetData(Chunk * T, Chunk * T, false, Image.Format.Rgba8, c.Px);
+            c.Tex.Update(c.Img);
+        }
+        UploadCells();
+    }
+
+    public Vector2 SelfPos => G(_c.Move.Pos + _c.Smoothing);
+
+    public void Advance(float dt)
+    {
+        if (_c.Room == null) return;
+        if (_c.Room != _room) Load(_c.Room);
+        _time += dt;
+        _fade = MathF.Max(0, _fade - dt * 4);
+        ApplyTiles();
+        TakeFx();
+        for (int i = _live.Count - 1; i >= 0; i--)
+            if ((_live[i].Age += dt) > 0.6f) _live.RemoveAt(i);
+        for (int i = _parts.Count - 1; i >= 0; i--)
+        {
+            Particle p = _parts[i];
+            p.Life -= dt;
+            p.Vel.Y += p.Gravity * dt;
+            p.Pos += p.Vel * dt;
+            _parts[i] = p;
+            if (p.Life <= 0) _parts.RemoveAt(i);
+        }
+        AmbientParticles();
+        MoveCamera(dt);
+        Illuminate();
+        foreach (Canvas c in new[] { _back, _terrain, _ents, _glow }) c.QueueRedraw();
+    }
+
+    void MoveCamera(float dt)
+    {
+        var size = new Vector2(_room!.Grid.W * T, _room.Grid.H * T);
+        Vector2 look = (Mouse - View / 2) * (_c.Scoped ? 1.1f : 0.22f);
+        Vector2 goal = (_c.Alive ? SelfPos : _cam + View / 2) + (_c.Alive ? look : Vector2.Zero) - View / 2;
+        goal.X = size.X <= View.X ? (size.X - View.X) / 2 : Math.Clamp(goal.X, 0, size.X - View.X);
+        goal.Y = size.Y <= View.Y ? (size.Y - View.Y) / 2 : Math.Clamp(goal.Y, 0, size.Y - View.Y);
+        _cam = _snapCam ? goal : _cam.Lerp(goal, 1 - MathF.Exp(-10 * dt));
+        if (_c.Alive) _snapCam = false;
+        _shake = MathF.Max(0, _shake - dt * 14);
+        var j = new Vector2(_rand.NextSingle() - 0.5f, _rand.NextSingle() - 0.5f) * _shake;
+        Position = -(_cam + j).Round();
+    }
+
+    void Illuminate()
+    {
+        _light.Begin();
+        foreach (Ghost g in _room!.Ghosts.Values)
+        {
+            Vector2 p = G(g.Pos);
+            switch (g.Kind)
+            {
+                case EntKind.Player: _light.Add(g.Id == _room.SelfId ? SelfPos : p, new Color(1, 0.95f, 0.85f), 1.35f); break;
+                case EntKind.Lamp: _light.Add(p, new Color(1, 0.93f, 0.72f), 1.5f); break;
+                case EntKind.Portal: _light.Add(p, new Color(0.75f, 0.5f, 1), 1.1f + 0.1f * MathF.Sin(_time * 3)); break;
+                case EntKind.Terminal: _light.Add(p, new Color(0.4f, 1, 0.6f), 0.7f); break;
+                case EntKind.Shot: _light.Add(p, (ShotKind)g.Sub is ShotKind.IceShard ? new Color(0.5f, 0.8f, 1) : new Color(1, 0.7f, 0.35f), 0.6f); break;
+                case EntKind.Flora: _light.Add(p, FloraLight((Flora)g.Sub), 0.5f); break;
+                case EntKind.Pickup when (PickupKind)g.Sub is PickupKind.Weapon or PickupKind.Ability: _light.Add(p, new Color(0.8f, 0.9f, 1), 0.7f); break;
+                case EntKind.Creature when (Species)g.Sub is Species.VoltJelly or Species.Emberback:
+                    _light.Add(p, (Species)g.Sub == Species.VoltJelly ? new Color(0.5f, 0.8f, 1) : new Color(1, 0.55f, 0.2f), 0.7f);
+                    break;
+                case EntKind.Boss: _light.Add(p, new Color(1, 0.6f, 0.35f), 1.1f); break;
+                case EntKind.Bank: _light.Add(p, new Color(1, 0.8f, 0.6f), 0.7f); break;
+            }
+            if (g.Has(EntFlags.Burning)) _light.Add(p, new Color(1, 0.6f, 0.2f), 0.9f);
+        }
+        foreach (Live l in _live)
+        {
+            float k = 1 - l.Age / 0.35f;
+            if (k <= 0) continue;
+            Color? c = l.Fx.Kind switch
+            {
+                FxKind.Explosion or FxKind.Fireball => new Color(1.6f, 1.1f, 0.6f),
+                FxKind.Muzzle => new Color(0.9f, 0.75f, 0.4f) * (l.Age < 0.06f ? 1 : 0),
+                FxKind.Arc or FxKind.Pulse => new Color(0.5f, 0.8f, 1.2f) * (l.Age < 0.12f ? 1 : 0),
+                FxKind.Beam => new Color(1, 0.35f, 0.3f) * (l.Age < 0.05f ? 1 : 0),
+                FxKind.Teleport => new Color(0.9f, 0.6f, 1.3f),
+                _ => null,
+            };
+            if (c is not { } col) continue;
+            _light.Add(G(l.Fx.A), col, k);
+            if (l.Fx.Kind is FxKind.Beam or FxKind.Arc) _light.Add(G(l.Fx.B), col, k);
+        }
+        _light.Finish();
+    }
+
+    static Color FloraLight(Flora f) => f switch
+    {
+        Flora.GlowCap => new Color(0.4f, 1, 0.85f), Flora.FireBulb => new Color(1, 0.6f, 0.2f), Flora.FrostLily => new Color(0.6f, 0.85f, 1), _ => new Color(0.85f, 0.5f, 1),
+    };
+
+    float R(float lo, float hi) => lo + (hi - lo) * _rand.NextSingle();
+
+    void Burst(Vector2 at, int n, float speed, Color c, float life, float gravity = 300, bool glow = false, float size = 1, Vector2 bias = default)
+    {
+        for (int i = 0; i < n && _parts.Count < 900; i++)
+        {
+            float a = R(0, MathF.Tau), s = R(0.2f, 1) * speed, l = R(0.5f, 1) * life;
+            _parts.Add(new Particle { Pos = at, Vel = new Vector2(MathF.Cos(a), MathF.Sin(a)) * s + bias, Life = l, Max = l, Gravity = gravity, Color = c, Glow = glow, Size = size });
+        }
+    }
+
+    static readonly Color Smoke = new(0.42f, 0.42f, 0.48f), Hot = new(1, 0.75f, 0.35f), Steam = new(0.8f, 0.88f, 0.95f), Volt = new(0.65f, 0.9f, 1);
+
+    void TakeFx()
+    {
+        foreach (Fx f in _c.Fx)
+        {
+            Vector2 a = G(f.A), b = G(f.B);
+            _live.Add(new Live { Fx = f, Seed = _rand.Next() });
+            switch (f.Kind)
+            {
+                case FxKind.Spark: Burst(a, 5, 110, Hot, 0.25f, 300, true); break;
+                case FxKind.Deflect: Burst(a, 7, 130, Volt, 0.25f, 100, true); break;
+                case FxKind.Blood: Burst(a, 6, 80, new Color(0.62f, 0.2f, 0.42f), 0.5f, 420, false, 1, b * 60); break;
+                case FxKind.Death: Burst(a, 22, 130, new Color(0.7f, 0.3f, 0.42f), 0.8f, 380, false, 2); break;
+                case FxKind.Steam: Burst(a, 2, 14, Steam, 0.9f, -60, false, 2); break;
+                case FxKind.Splash: Burst(a, 12, 90, new Color(0.55f, 0.8f, 0.95f), 0.5f, 420, false, 1, new Vector2(0, -70)); break;
+                case FxKind.Shatter: Burst(a, 6, 90, Smoke, 0.6f, 420, false, 2); break;
+                case FxKind.Dust: Burst(a, 6, 50, new Color(0.5f, 0.42f, 0.36f), 0.5f, 60, false, 2, new Vector2(0, -20)); break;
+                case FxKind.Heal: Burst(a, 10, 40, new Color(0.45f, 1, 0.55f), 0.7f, -80, true); break;
+                case FxKind.Teleport: Burst(a, 40, 140, new Color(0.8f, 0.55f, 1), 0.7f, 0, true); break;
+                case FxKind.Explosion or FxKind.Fireball:
+                    _shake = MathF.Max(_shake, f.B.X * 0.13f);
+                    Burst(a, 16, 190, Hot, 0.5f, 260, true, 2);
+                    Burst(a, 14, 60, Smoke, 1.1f, -30, false, 3);
+                    break;
+                case FxKind.Beam: if (_rand.Next(3) == 0) Burst(b, 2, 90, Hot, 0.3f, 300, true); break;
+            }
+        }
+        _c.Fx.Clear();
+    }
+
+    void AmbientParticles()
+    {
+        foreach (Ghost g in _room!.Ghosts.Values)
+        {
+            Vector2 p = G(g.Pos);
+            if (g.Has(EntFlags.Burning) && _rand.Next(2) == 0) Burst(p + new Vector2(R(-6, 6), R(-6, 6)), 1, 10, R(0, 1) > 0.5f ? Hot : new Color(1, 0.4f, 0.15f), 0.4f, -160, true, 2);
+            if (g.Has(EntFlags.Stunned) && _rand.Next(4) == 0) Burst(p + new Vector2(R(-8, 8), -10), 1, 20, Volt, 0.3f, 0, true);
+            if (g.Has(EntFlags.Wet) && _rand.Next(14) == 0) Burst(p + new Vector2(R(-4, 4), 0), 1, 4, new Color(0.5f, 0.75f, 0.95f), 0.5f, 300);
+            if (g.Kind == EntKind.Shot && (ShotKind)g.Sub is ShotKind.Missile or ShotKind.Seeker or ShotKind.Napalm && _rand.Next(2) == 0) Burst(p, 1, 8, Smoke, 0.5f, -20, false, 2);
+            if (g.Kind == EntKind.Creature && (Species)g.Sub == Species.Burrower && g.Has(EntFlags.Hidden) && MathF.Abs(g.Vel.X) > 0.3f && _rand.Next(3) == 0)
+                Burst(p + new Vector2(0, 7), 1, 30, new Color(0.5f, 0.4f, 0.34f), 0.4f, 200, false, 2, new Vector2(0, -30));
+            if (g.Kind == EntKind.Portal && _rand.Next(3) == 0)
+            {
+                float a = R(0, MathF.Tau);
+                var d = new Vector2(MathF.Cos(a) * 17, MathF.Sin(a) * 21);
+                _parts.Add(new Particle { Pos = p + d - new Vector2(0, 5), Vel = -d * 1.5f, Life = 0.6f, Max = 0.6f, Color = new Color(0.78f, 0.52f, 1), Glow = true, Size = 1 });
+            }
+        }
+        if (_room.Theme == Theme.Magma && _rand.Next(6) == 0) Burst(_cam + new Vector2(R(0, 480), 270), 1, 10, Hot, 3, -14, true);
+        if (_room.Theme == Theme.Fungal && _rand.Next(8) == 0) Burst(_cam + new Vector2(R(0, 480), R(0, 270)), 1, 6, new Color(0.5f, 1, 0.8f, 0.8f), 3, -3, true);
+        if (_room.Theme == Theme.Ice && _rand.Next(4) == 0) Burst(_cam + new Vector2(R(0, 480), -2), 1, 14, new Color(0.85f, 0.95f, 1), 4, 10, false, 1, new Vector2(0, 24));
+    }
+
+    void PaintBack(Canvas n)
+    {
+        if (_room == null) return;
+        if (!Backdrops.TryGetValue(_room.Theme, out ImageTexture? tex))
+            Backdrops[_room.Theme] = tex = SpriteBank.Texture(TerrainPainter.BackSize, TerrainPainter.BackSize, TerrainPainter.Backdrop(_room.Theme, 41 + (ulong)_room.Theme));
+        Vector2 cam = -Position;
+        n.DrawTextureRectRegion(tex, new Rect2(cam, View), new Rect2((cam * 0.55f).Round(), View));
+    }
+
+    void PaintTerrain(Canvas n)
+    {
+        if (_room == null) return;
+        foreach (Ghost g in _room.Ghosts.Values)
+            if (g.Kind is EntKind.Boss) PaintBoss(n, g);
+        for (int cy = 0; cy < _chunks.GetLength(1); cy++)
+        for (int cx = 0; cx < _chunks.GetLength(0); cx++)
+        {
+            var at = new Vector2(cx, cy) * Chunk * T;
+            if (new Rect2(-Position, View).Intersects(new Rect2(at, new Vector2(Chunk, Chunk) * T))) n.DrawTexture(_chunks[cx, cy].Tex, at);
+        }
+    }
+
+    static void PaintBoss(Canvas n, Ghost g) => Stamp(n, SpriteBank.Boss((g.B & 1) != 0, g.A), G(g.Pos), false, Flash(g));
+
+    static Color Flash(Ghost g) => g.HurtFlash > 0 ? new Color(3, 3, 3) : Colors.White;
+
+    static void Stamp(CanvasItem n, Pic p, Vector2 at, bool flip, Color mod, float angle = 0, float scale = 1)
+    {
+        n.DrawSetTransform(at.Round(), angle, new Vector2(flip ? -scale : scale, scale));
+        n.DrawTexture(p.Tex, -p.Pivot.Floor(), mod);
+        n.DrawSetTransform(Vector2.Zero);
+    }
+
+    static int Order(EntKind k) => k switch
+    {
+        EntKind.Portal or EntKind.Lamp or EntKind.Bank => 0, EntKind.Terminal or EntKind.Flora => 1, EntKind.Crate => 2, EntKind.Pickup => 3,
+        EntKind.Creature => 4, EntKind.Player => 5, _ => 6,
+    };
+
+    void PaintEntities(Canvas n)
+    {
+        if (_room == null) return;
+        PaintGates(n);
+        foreach (Ghost g in _room.Ghosts.Values.OrderBy(g => Order(g.Kind)).ThenBy(g => g.Id))
+        {
+            Vector2 p = G(g.Pos);
+            float t = g.Age + g.Id * 0.37f;
+            switch (g.Kind)
+            {
+                case EntKind.Player: PaintPlayer(n, g, t); break;
+                case EntKind.Creature: PaintCreature(n, g, p, t); break;
+                case EntKind.Flora: Stamp(n, SpriteBank.Flora((Flora)g.Sub, g.Id), p, (g.Id & 1) == 0, Flash(g)); break;
+                case EntKind.Crate or EntKind.Lamp or EntKind.Terminal: Stamp(n, SpriteBank.Prop(g.Kind, g.Kind == EntKind.Terminal ? (int)(t * 5) % 4 : 0), p, false, Flash(g)); break;
+                case EntKind.Bank: Stamp(n, SpriteBank.Prop(EntKind.Bank, g.Sub), p, false, Flash(g)); break;
+                case EntKind.Portal: PaintPortal(n, g, p); break;
+                case EntKind.Pickup:
+                    Vector2 bob = new(0, MathF.Sin(t * 3) * 1.6f);
+                    Pic pic = SpriteBank.Pickup((PickupKind)g.Sub, g.A);
+                    if ((PickupKind)g.Sub == PickupKind.Weapon) bob.X = -9;
+                    Stamp(n, pic, p + bob, false, Colors.White);
+                    break;
+            }
+        }
+    }
+
+    static int PlayerColor(int session) => session - 1;
+
+    void PaintPlayer(Canvas n, Ghost g, float t)
+    {
+        bool self = g.Id == _room!.SelfId;
+        Vector2 p = self ? SelfPos : G(g.Pos);
+        float aim = self ? (Mouse + _cam - p).Angle() : g.Angle;
+        bool left = MathF.Cos(aim) < 0;
+        int anim = g.Anim;
+        if (self)
+        {
+            MoveState m = _c.Move;
+            anim = m.Dashing ? 3 : !m.Ground ? (m.Wall != 0 ? 4 : 2) : MathF.Abs(m.Vel.X) > 12 ? 1 : 0;
+        }
+        Color mod = Flash(g);
+        if (anim == 3)
+            for (int i = 1; i < 4; i++) Stamp(n, SpriteBank.Player(PlayerColor(g.Sub), 3, 0), p - G(_c.Move.DashDir) * i * 9, left, new Color(0.5f, 0.9f, 1, 0.4f - i * 0.1f));
+        var lw = (WeaponType)g.A;
+        var rw = (WeaponType)g.B;
+        bool act = g.Has(EntFlags.Act), two = lw != WeaponType.None && WeaponInfo.Of(lw).Hands == 2;
+        float held = left ? MathF.PI - aim : aim;
+        if (rw != WeaponType.None && !two) Stamp(n, SpriteBank.Weapon(rw, held, t, act), p + new Vector2(left ? -2 : 2, -5), left, mod.Darkened(0.25f));
+        Stamp(n, SpriteBank.Player(PlayerColor(g.Sub), anim, t), p + new Vector2(0, 1), left, mod);
+        if (lw != WeaponType.None) Stamp(n, SpriteBank.Weapon(lw, held, t, act), p + new Vector2(left ? 1 : -1, -4), left, mod);
+        if (self) return;
+        string name = _c.Roster.FirstOrDefault(r => r.Id == g.Sub).Name ?? "";
+        n.Text(p - new Vector2(0, 20), name, new Color(1, 0.75f, 0.7f), HorizontalAlignment.Center);
+        Bar(n, p - new Vector2(10, 17), 20, g.Hp, new Color(1, 0.35f, 0.3f));
+    }
+
+    static void Bar(CanvasItem n, Vector2 at, float w, float k, Color c)
+    {
+        n.DrawRect(new Rect2(at.Round(), new Vector2(w, 2)), new Color(0, 0, 0, 0.7f));
+        n.DrawRect(new Rect2(at.Round(), new Vector2(MathF.Ceiling(w * k), 2)), c);
+    }
+
+    void PaintCreature(Canvas n, Ghost g, Vector2 p, float t)
+    {
+        var s = (Species)g.Sub;
+        bool hidden = g.Has(EntFlags.Hidden);
+        if (s == Species.Burrower && hidden)
+        {
+            for (int i = -2; i <= 2; i++) n.DrawRect(new Rect2((p + new Vector2(i * 3 - 1, 6 - (2 - Math.Abs(i)) + MathF.Sin(t * 14 + i))).Round(), new Vector2(3, 2)), new Color(0.42f, 0.33f, 0.3f));
+            return;
+        }
+        Color mod = Flash(g);
+        if (s == Species.Stalker && hidden) mod = new Color(0.7f, 0.9f, 1, 0.13f + 0.05f * MathF.Sin(t * 5));
+        if (g.Has(EntFlags.Elite)) mod = mod.Blend(new Color(1, 0.45f, 0.35f, 0.25f));
+        float rate = MathF.Min(1.6f, 0.35f + g.Vel.Length() * 0.5f);
+        bool flies = SpeciesInfo.Of(s).Flies;
+        Stamp(n, SpriteBank.Creature(s, g.Anim, flies ? t * 1.3f : t * rate), p, g.Left, mod, 0, g.Has(EntFlags.Elite) ? 1.35f : 1);
+        if (g.Hp < 0.995f && !hidden) Bar(n, p - new Vector2(8, SpeciesInfo.Of(s).HalfH + 9), 16, g.Hp, new Color(0.95f, 0.75f, 0.3f));
+    }
+
+    void PaintPortal(Canvas n, Ghost g, Vector2 p)
+    {
+        Vector2 c = p - new Vector2(0, 5);
+        for (int i = 0; i < 7; i++)
+        {
+            float r = (i + _time * 1.5f % 1) / 7;
+            var col = new Color(0.45f + 0.4f * (1 - r), 0.25f + 0.3f * (1 - r), 0.8f + 0.2f * (1 - r), 0.55f);
+            n.DrawSetTransform(c.Round(), 0, new Vector2(1, 1.22f));
+            n.DrawArc(Vector2.Zero, 16 * r + 0.5f, _time * 2 + i, _time * 2 + i + 5, 18, col, 2);
+        }
+        n.DrawSetTransform(Vector2.Zero);
+        Stamp(n, SpriteBank.Prop(EntKind.Portal, (int)(_time * 8) % 4), p, false, Colors.White);
+        int tally = g.A | g.B << 8;
+        var plate = new Rect2((p + new Vector2(-15, -45)).Round(), new Vector2(30, 11));
+        n.DrawRect(plate, new Color(0.05f, 0.04f, 0.08f));
+        n.DrawRect(plate, new Color(0.5f, 0.42f, 0.3f), false);
+    }
+
+    void PaintGates(Canvas n)
+    {
+        foreach (Gate g in _room!.Gates)
+        {
+            var rect = new Rect2(g.X0, g.Y0, g.X1 - g.X0, g.Y1 - g.Y0);
+            Color c = SpriteBank.Col(Models.GateRamp(g.Ability).C[3]);
+            bool open = PlayerMove.Has(_c.Abilities, g.Ability);
+            for (int y = 0; y < rect.Size.Y; y += 2)
+            {
+                float k = 0.5f + 0.5f * MathF.Sin(y * 0.45f + _time * 6);
+                n.DrawRect(new Rect2(rect.Position + new Vector2(2, y), new Vector2(rect.Size.X - 4, 1)), new Color(c, (open ? 0.18f : 0.55f) + 0.3f * k));
+            }
+        }
+    }
+
+    void PaintGlow(Canvas n)
+    {
+        if (_room == null) return;
+        foreach (Particle p in _parts)
+        {
+            if (!p.Glow && p.Color.A < 0) continue;
+            float k = p.Life / p.Max;
+            float s = MathF.Max(1, MathF.Round(p.Size * (0.5f + 0.5f * k)));
+            n.DrawRect(new Rect2(p.Pos.Round(), new Vector2(s, s)), new Color(p.Glow ? p.Color : p.Color.Darkened(0.25f), k > 0.5f ? p.Color.A : p.Color.A * 0.55f));
+        }
+        foreach (Ghost g in _room.Ghosts.Values)
+        {
+            Vector2 p = G(g.Pos);
+            if (g.Kind == EntKind.Shot)
+            {
+                var s = (ShotKind)g.Sub;
+                if (s is ShotKind.Bullet or ShotKind.Pellet)
+                {
+                    var d = new Vector2(MathF.Cos(g.Angle), MathF.Sin(g.Angle));
+                    n.DrawLine(p - d * 6, p, new Color(1, 0.65f, 0.25f, 0.6f));
+                    n.DrawLine(p - d * 2, p + d, new Color(1, 0.95f, 0.7f));
+                }
+                else Stamp(n, SpriteBank.Shot(s), p, false, Colors.White, s is ShotKind.Bomb or ShotKind.Napalm or ShotKind.Orb ? 0 : g.Angle);
+                if (s == ShotKind.Bomb && (int)(g.Age * 5) % 2 == 0) n.DrawRect(new Rect2(p.Round() - Vector2.One, new Vector2(2, 2)), new Color(1, 0.3f, 0.25f));
+            }
+            else if (g.Kind == EntKind.Portal)
+                n.Text(p + new Vector2(0, -36), $"{g.A | g.B << 8:000}", new Color(1, 0.72f, 0.3f), HorizontalAlignment.Center);
+        }
+        foreach (Live l in _live) PaintFx(n, l);
+        if (_fade > 0) n.DrawRect(new Rect2(-Position, View), new Color(0.01f, 0.01f, 0.03f, _fade));
+    }
+
+    void Bolt(Canvas n, Vector2 a, Vector2 b, Color c, int seed)
+    {
+        var r = new Random(seed);
+        float len = a.DistanceTo(b);
+        int k = Math.Clamp((int)(len / 9), 1, 30);
+        Vector2 side = (b - a).Normalized().Orthogonal(), prev = a;
+        for (int i = 1; i <= k; i++)
+        {
+            Vector2 q = a.Lerp(b, i / (float)k) + (i == k ? Vector2.Zero : side * (r.NextSingle() - 0.5f) * 9);
+            n.DrawLine(prev.Round(), q.Round(), c);
+            prev = q;
+        }
+    }
+
+    void PaintFx(Canvas n, Live l)
+    {
+        Vector2 a = G(l.Fx.A), b = G(l.Fx.B);
+        float t = l.Age;
+        switch (l.Fx.Kind)
+        {
+            case FxKind.Muzzle when t < 0.05f:
+                float r = l.Fx.P == 1 ? 6 : 4;
+                n.DrawCircle(a.Round(), r * 0.6f, new Color(1, 0.95f, 0.75f));
+                n.DrawLine(a, a + b * r * 2, new Color(1, 0.75f, 0.3f), 2);
+                break;
+            case FxKind.Tracer when t < 0.25f:
+                n.DrawLine(a, b, new Color(1, 0.9f, 0.7f, 1 - t * 4), t < 0.05f ? 3 : 1);
+                break;
+            case FxKind.Arc when t < 0.12f:
+                Bolt(n, a, b, new Color(0.45f, 0.65f, 1, 0.8f), l.Seed ^ 1);
+                Bolt(n, a, b, new Color(0.9f, 1, 1), l.Seed + (int)(t * 40));
+                break;
+            case FxKind.Beam when t < 0.045f:
+                float w = 1 + l.Fx.P / 90f;
+                n.DrawLine(a, b, new Color(1, 0.2f, 0.22f, 0.45f), w + 3);
+                n.DrawLine(a, b, new Color(1, 0.55f, 0.4f), w + 1);
+                n.DrawLine(a, b, new Color(1, 0.95f, 0.85f), MathF.Max(1, w - 1));
+                break;
+            case FxKind.Warn when t < 0.07f:
+                n.DrawLine(a, b, new Color(1, 0.35f, 0.25f, 0.6f), l.Fx.P == 1 ? 2 : 1);
+                break;
+            case FxKind.Slash when t < 0.15f:
+                float reach = b.Length(), ang = b.Angle(), arc = l.Fx.P switch { 1 => 0.3f, 2 => 1.9f, _ => 1.1f }, k = t / 0.15f;
+                Color c = l.Fx.P == 2 ? Volt : reach > 40 ? new Color(0.85f, 0.6f, 1) : new Color(0.5f, 1, 1);
+                for (int i = 0; i < 4; i++)
+                    n.DrawArc(a, reach - i * 3, ang - arc + k * arc * 0.9f, ang + arc * (0.3f + 0.7f * k), 14, new Color(c.Lerp(Colors.White, i == 0 ? 0.7f : 0), (1 - k) * (1 - i * 0.22f)), 2);
+                break;
+            case FxKind.Explosion or FxKind.Fireball when t < 0.28f:
+                float e = t / 0.28f, rad = b.X * (0.45f + 0.6f * MathF.Sqrt(e));
+                Color hot = l.Fx.Kind == FxKind.Fireball ? new Color(1, 0.5f, 0.15f) : new Color(1, 0.78f, 0.4f);
+                if (e < 0.3f) n.DrawCircle(a, rad * 0.8f, new Color(1, 0.97f, 0.85f));
+                else if (e < 0.6f) n.DrawCircle(a, rad * 0.75f, new Color(hot, 0.75f));
+                n.DrawArc(a, rad, 0, MathF.Tau, 32, new Color(hot, 1 - e), 3 * (1 - e) + 1);
+                break;
+            case FxKind.Pulse when t < 0.35f:
+                Color pc = l.Fx.P switch { 1 => new Color(0.7f, 0.95f, 1), 2 => new Color(1, 0.9f, 0.5f), _ => Volt };
+                n.DrawArc(a, b.X * MathF.Sqrt(t / 0.35f), 0, MathF.Tau, 30, new Color(pc, 1 - t / 0.35f), 2);
+                break;
+            case FxKind.Number when l.Fx.P > 0:
+                Color nc = b.X > 0.5f ? (b.X > 1.5f ? new Color(0.6f, 0.62f, 0.7f) : new Color(1, 0.8f, 0.25f)) : Colors.White;
+                n.Text(a + new Vector2(l.Seed % 7 - 3, -4 - t * 30), l.Fx.P.ToString(), new Color(nc, t < 0.4f ? 1 : 0.4f), HorizontalAlignment.Center);
+                break;
+        }
+    }
+}

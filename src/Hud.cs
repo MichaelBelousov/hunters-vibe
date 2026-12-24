@@ -1,0 +1,221 @@
+using Bounty.Core.Art;
+using Bounty.Core.Net;
+using Bounty.Core.Sim;
+using Bounty.Core.World;
+using Godot;
+using Side = Bounty.Core.World.Side;
+using RoomTheme = Bounty.Core.World.Theme;
+
+namespace Bounty;
+
+public partial class Hud : Control
+{
+    readonly GameClient _c;
+    readonly WorldView _view;
+    readonly List<(string Text, float Age)> _toasts = new();
+    float _time;
+    public bool BigMap { get; set; }
+
+    public Hud(GameClient c, WorldView view)
+    {
+        _c = c;
+        _view = view;
+        MouseFilter = MouseFilterEnum.Ignore;
+        SetAnchorsPreset(LayoutPreset.FullRect);
+    }
+
+    public override void _Process(double delta)
+    {
+        _time += (float)delta;
+        foreach (string t in _c.Toasts) _toasts.Add((t, 0));
+        _c.Toasts.Clear();
+        for (int i = _toasts.Count - 1; i >= 0; i--)
+        {
+            _toasts[i] = (_toasts[i].Text, _toasts[i].Age + (float)delta);
+            if (_toasts[i].Age > 5) _toasts.RemoveAt(i);
+        }
+        if (_toasts.Count > 5) _toasts.RemoveAt(0);
+        QueueRedraw();
+    }
+
+    void Meter(Vector2 at, Vector2 size, float k, Color c)
+    {
+        DrawRect(new Rect2(at - Vector2.One, size + new Vector2(2, 2)), new Color(0.02f, 0.02f, 0.05f, 0.85f));
+        DrawRect(new Rect2(at, new Vector2(MathF.Round(size.X * Math.Clamp(k, 0, 1)), size.Y)), c);
+        DrawRect(new Rect2(at, new Vector2(MathF.Round(size.X * Math.Clamp(k, 0, 1)), 1)), c.Lightened(0.35f));
+    }
+
+    public override void _Draw()
+    {
+        if (_c.Room == null)
+        {
+            this.Text(new Vector2(240, 130), _c.Link == LinkState.Connecting ? "CONNECTING..." : _c.LinkError, Ui.Ink, HorizontalAlignment.Center);
+            return;
+        }
+        Meter(new Vector2(8, 8), new Vector2(90, 6), _c.Hp / _c.MaxHp, _c.Hp < _c.MaxHp * 0.3f ? new Color(1, 0.3f, 0.25f) : new Color(0.35f, 0.85f, 0.5f));
+        this.Text(new Vector2(103, 15), $"{MathF.Ceiling(_c.Hp)}", Ui.Ink);
+        for (int a = 1; a <= 3; a++)
+        {
+            bool have = PlayerMove.Has(_c.Abilities, (Ability)a);
+            Color col = SpriteBank.Col(Models.GateRamp((Ability)a).C[3]);
+            var at = new Vector2(8 + (a - 1) * 11, 19);
+            DrawRect(new Rect2(at, new Vector2(8, 8)), have ? col : new Color(0.05f, 0.05f, 0.08f, 0.8f));
+            DrawRect(new Rect2(at, new Vector2(8, 8)), new Color(col, have ? 1 : 0.35f), false);
+        }
+        bool two = _c.LeftWeapon != WeaponType.None && WeaponInfo.Of(_c.LeftWeapon).Hands == 2;
+        Hand(new Vector2(8, 242), _c.LeftWeapon, _c.LeftHand, _c.L, two ? "L+R" : "L");
+        if (!two) Hand(new Vector2(118, 242), _c.RightWeapon, _c.RightHand, _c.R, "R");
+        for (int i = 0; i < _c.Ingredients.Length; i++)
+        {
+            Pic p = SpriteBank.Pickup(PickupKind.Ingredient, i);
+            var at = new Vector2(6 + i * 25, 31);
+            DrawTextureRect(p.Tex, new Rect2(at, new Vector2(16, 16)), false, new Color(1, 1, 1, _c.Ingredients[i] > 0 ? 1 : 0.3f));
+            if (_c.Ingredients[i] > 0) this.Text(at + new Vector2(14, 14), _c.Ingredients[i].ToString(), Ui.Ink);
+        }
+
+        if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), new Vector2(11, 7), false);
+        this.Text(new Vector2(472, 70), $"RING {Math.Min(_c.Room.Ring + 1, 4)}/4", Ui.Dim, HorizontalAlignment.Right);
+        RosterEntry host = _c.Roster.FirstOrDefault(r => r.Home == _c.Room.World);
+        if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 80), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
+
+        for (int i = 0; i < _toasts.Count; i++)
+        {
+            var (t, age) = _toasts[i];
+            this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core ? 36 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
+        }
+        Prompt();
+        BossBar();
+        if (_c.KilledBy is { } by)
+        {
+            this.Text(new Vector2(240, 124), $"CLAIMED BY {by}", Ui.Bad, HorizontalAlignment.Center);
+            this.Text(new Vector2(240, 137), "THIS WORLD IS LOST. OPENING ANOTHER...", Ui.Dim, HorizontalAlignment.Center);
+        }
+        if (_c.Victor is { } v)
+        {
+            DrawRect(new Rect2(0, 98, 480, 44), new Color(0.03f, 0.02f, 0.06f, 0.85f));
+            this.Text(new Vector2(240, 116), v.Id == _c.Session ? "THE LEDGER IS CLOSED. YOU WIN" : $"{v.Name} REACHED THE CORE FIRST", Ui.Gold, HorizontalAlignment.Center);
+            this.Text(new Vector2(240, 131), "NEW WORLDS SOON", Ui.Dim, HorizontalAlignment.Center);
+        }
+        if (BigMap)
+        {
+            DrawRect(new Rect2(Vector2.Zero, WorldView.View), new Color(0.02f, 0.02f, 0.05f, 0.88f));
+            DrawMap(new Rect2(20, 26, 440, 222), new Vector2(32, 16), true);
+            this.Text(new Vector2(240, 18), "SURVEY MAP", Ui.Gold, HorizontalAlignment.Center);
+            this.Text(new Vector2(240, 262), "[M] CLOSE    P PORTAL   V VAULT   C CACHE   ? UNEXPLORED", Ui.Dim, HorizontalAlignment.Center);
+        }
+        DrawCross();
+    }
+
+    void DrawCross()
+    {
+        Vector2 m = _view.Mouse.Round();
+        foreach (Vector2 d in new[] { Vector2.Right, Vector2.Left, Vector2.Up, Vector2.Down }) DrawLine(m + d * 3, m + d * 6, new Color(1, 0.9f, 0.6f, 0.9f));
+    }
+
+    void Hand(Vector2 at, WeaponType w, HandView h, int index, string key)
+    {
+        DrawRect(new Rect2(at, new Vector2(104, 21)), new Color(0.03f, 0.03f, 0.06f, 0.75f));
+        this.Text(at + new Vector2(4, 9), key, Ui.Dim);
+        int level = index < _c.Weapons.Count ? _c.Weapons[index].Level : 1;
+        WeaponInfo info = WeaponInfo.Of(w);
+        this.Text(at + new Vector2(key.Length * 6 + 8, 9), info.Name + (level > 1 ? $"+{level - 1}" : ""), w == WeaponType.None ? Ui.Dim : Ui.Ink);
+        var bar = at + new Vector2(4, 14);
+        if (w == WeaponType.Laser) Meter(bar, new Vector2(96, 3), h.Heat, h.Overheated ? Ui.Bad : new Color(1, 0.6f, 0.3f));
+        else if (info.Mag > 0 && h.Reload > 0) Meter(bar, new Vector2(96, 3), h.Reload, Ui.Dim);
+        else if (info.Mag > 0) Meter(bar, new Vector2(96, 3), h.Mag / (float)info.Mag, Ui.Gold);
+    }
+
+    void Prompt()
+    {
+        if (!_c.Alive) return;
+        Ghost? best = null;
+        float bd = 26;
+        var self = _c.Move.Pos;
+        foreach (Ghost g in _c.Room!.Ghosts.Values)
+        {
+            bool usable = g.Kind is EntKind.Portal or EntKind.Terminal || g.Kind == EntKind.Pickup && (PickupKind)g.Sub is PickupKind.Weapon or PickupKind.Ability && g.Kind == EntKind.Pickup;
+            if (!usable) continue;
+            float d = MathF.Max(0, System.Numerics.Vector2.Distance(g.Pos, self) - (g.Kind == EntKind.Portal ? 14 : 0));
+            if (d < bd) (best, bd) = (g, d);
+        }
+        string? text = null, sub = null;
+        if (best != null)
+        {
+            text = best.Kind switch
+            {
+                EntKind.Portal => "[E] PORTAL",
+                EntKind.Terminal => "[E] READ SURVEY",
+                _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"[E] {WeaponInfo.Of((WeaponType)best.A).Name}" : $"[E] {AbilityInfo.Name((Ability)best.A)}",
+            };
+            if (best.Kind == EntKind.Pickup && (PickupKind)best.Sub == PickupKind.Weapon)
+            {
+                WeaponInfo w = WeaponInfo.Of((WeaponType)best.A);
+                sub = $"{w.Hands}-HANDED. {w.Hint}".ToUpperInvariant();
+            }
+        }
+        foreach (Gate g in _c.Room.Gates)
+            if (GateFilter.Overlaps(g, self, new System.Numerics.Vector2(26, 20)) && !PlayerMove.Has(_c.Abilities, g.Ability))
+                (text, sub) = ($"SEALED: NEEDS {AbilityInfo.Name(g.Ability)}", null);
+        if (text != null) this.Text(new Vector2(240, 218), text, Ui.Ink, HorizontalAlignment.Center);
+        if (sub != null) this.Text(new Vector2(240, 228), sub, Ui.Dim, HorizontalAlignment.Center);
+    }
+
+    void BossBar()
+    {
+        Ghost? b = _c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Boss);
+        if (b == null) return;
+        bool asleep = b.Anim == (int)BossMove.Dormant;
+        this.Text(new Vector2(240, 12), asleep ? "THE LEDGER (DORMANT)" : "THE LEDGER", Ui.Bad, HorizontalAlignment.Center);
+        Meter(new Vector2(150, 16), new Vector2(180, 4), b.Hp, (b.B & 1) != 0 ? new Color(1, 0.35f, 0.25f) : new Color(0.4f, 0.42f, 0.5f));
+    }
+
+    static Color RoomColor(RoomView r) => r.Kind switch
+    {
+        RoomKind.Portal => new Color(0.5f, 0.32f, 0.8f),
+        RoomKind.Vault => new Color(0.75f, 0.6f, 0.2f),
+        RoomKind.Cache => new Color(0.65f, 0.4f, 0.25f),
+        RoomKind.Core => new Color(0.85f, 0.25f, 0.22f),
+        _ => SpriteBank.Col(new Ramp(TerrainPainter.RockHue(r.Theme), r.Theme == RoomTheme.Base ? 0.1f : 0.35f, 0.42f).C[2]),
+    };
+
+    void DrawMap(Rect2 area, Vector2 cell, bool big)
+    {
+        DrawRect(area, new Color(0.03f, 0.03f, 0.06f, big ? 0.6f : 0.75f));
+        if (!_c.Maps.TryGetValue(_c.Room!.World, out var rooms) || !rooms.TryGetValue(_c.Room.Id, out RoomView? here)) return;
+        var self = _c.Move.Pos;
+        var cellPos = new Vector2(here.X + self.X / 512, here.Y + self.Y / 288);
+        Vector2 mid = area.GetCenter(), origin = (mid - (big ? Vector2.One * 0.5f : cellPos) * cell).Round();
+        foreach (RoomView r in rooms.Values)
+        {
+            var rect = new Rect2(origin + new Vector2(r.X, r.Y) * cell + Vector2.One, new Vector2(r.CW, r.CH) * cell - new Vector2(2, 2));
+            if (!area.Encloses(rect)) continue;
+            Color c = RoomColor(r);
+            if (r.Seen) DrawRect(rect, r.Id == here.Id ? c.Lightened(0.25f) : c);
+            else DrawRect(rect.Grow(-0.5f), new Color(0.3f, 0.32f, 0.4f), false, 1);
+            if (big)
+            {
+                string mark = !r.Seen ? "?" : r.Kind switch { RoomKind.Portal => "P", RoomKind.Vault => "V", RoomKind.Cache => "C", RoomKind.Core => "!", _ => "" };
+                this.Text(rect.GetCenter() + new Vector2(0, 4), mark, r.Seen ? Colors.White : Ui.Dim, HorizontalAlignment.Center);
+            }
+        }
+        foreach (RoomView r in rooms.Values)
+            foreach (ExitView e in r.Exits)
+            {
+                Vector2 c = origin + (new Vector2(e.X, e.Y) + new Vector2(0.5f, 0.5f)) * cell;
+                c += e.Side switch { Side.Left => new Vector2(-cell.X / 2, 0), Side.Right => new Vector2(cell.X / 2, 0), Side.Up => new Vector2(0, -cell.Y / 2), _ => new Vector2(0, cell.Y / 2) };
+                if (!area.HasPoint(c)) continue;
+                Color col = e.Gate == Ability.None ? new Color(0.75f, 0.78f, 0.85f) : SpriteBank.Col(Models.GateRamp(e.Gate).C[4]);
+                float s = big ? 4 : 2;
+                DrawRect(new Rect2((c - new Vector2(s, s) / 2).Round(), new Vector2(s, s)), col);
+            }
+        if (_c.Markers.TryGetValue(_c.Room.World, out var marks))
+            foreach (var (x, y, vault) in marks)
+            {
+                Vector2 c = origin + (new Vector2(x, y) + new Vector2(0.5f, 0.5f)) * cell;
+                if (area.HasPoint(c)) DrawRect(new Rect2((c - cell * 0.3f).Round(), (cell * 0.6f).Round()), vault ? Ui.Gold : new Color(0.75f, 0.5f, 1), false);
+            }
+        Vector2 me = (origin + cellPos * cell).Round();
+        if (_time % 0.8f < 0.55f) DrawRect(new Rect2(me - Vector2.One, new Vector2(3, 3)), Colors.White);
+        DrawRect(area, new Color(0.28f, 0.32f, 0.44f), false);
+    }
+}
