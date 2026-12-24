@@ -1,0 +1,23 @@
+<Project Sdk="Godot.NET.Sdk/4.4.1">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <RootNamespace>Bounty</RootNamespace>
+    <AssemblyName>BountyHunters</AssemblyName>
+    <Nullable>enable</Nullable>
+    <LangVersion>12</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <IncludeTests Condition="'$(IncludeTests)' == '' and '$(Configuration)' != 'ExportRelease' and '$(Configuration)' != 'ExportDebug'">true</IncludeTests>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="core/**;tools/**" />
+    <Compile Remove="tests/**" Condition="'$(IncludeTests)' != 'true'" />
+    <ProjectReference Include="core/Core.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IncludeTests)' == 'true'">
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="gdUnit4.api" Version="5.0.0" />
+    <PackageReference Include="gdUnit4.test.adapter" Version="3.0.0" />
+  </ItemGroup>
+</Project>

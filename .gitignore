@@ -1,0 +1,10 @@
+.godot/
+.mono/
+bin/
+obj/
+TestResults/
+tools/godot/
+shots/
+gdunit4_testadapter*/
+*.translation
+export/
