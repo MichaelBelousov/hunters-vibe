@@ -111,9 +111,8 @@ public partial class Hud : Control
         this.Text(new Vector2(22, 46), kits > 0 ? $"{kits} [{Controls.Hint("heal")}]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
 
         if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), false);
-        this.Text(new Vector2(472, 70), $"RING {Math.Min(_c.Room.Ring + 1, 4)}/4", Ui.Dim, HorizontalAlignment.Right);
         RosterEntry host = _c.Roster.FirstOrDefault(r => r.Home == _c.Room.World);
-        if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 80), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
+        if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 70), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
 
         for (int i = 0; i < _toasts.Count; i++)
         {

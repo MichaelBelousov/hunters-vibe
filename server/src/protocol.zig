@@ -9,6 +9,8 @@ pub const max_packet = 1200;
 pub const max_inputs = 16;
 pub const max_name = 12;
 pub const max_commands = 8;
+/// The longest request: a full `Ask.input`.
+pub const max_ask = 1 + 4 + 8 + 4 + 1 + max_inputs * 8;
 
 /// From a client.
 pub const Ask = enum(u8) { hello, input, command, leave, _ };

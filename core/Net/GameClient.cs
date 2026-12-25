@@ -93,6 +93,8 @@ public sealed class GameClient
     public List<string> Toasts { get; } = new();
     /// Small things picked up since the interface last emptied this.
     public List<(PickupKind Kind, int Sub, int Count)> Gained { get; } = new();
+    /// Every notice since the sounds last emptied this.
+    public List<NoticeKind> Noticed { get; } = new();
     public List<Fx> Fx { get; } = new();
     public List<int> ChangedTiles { get; } = new();
     public (int Id, string Name)? Victor { get; private set; }
@@ -296,6 +298,7 @@ public sealed class GameClient
             case Wire.Message.Text: Toasts.Add(r.Text()); break;
             case Wire.Message.Notice:
                 var (notice, item, sub, level) = ((NoticeKind)r.U8(), (PickupKind)r.U8(), r.U8(), r.U8());
+                Noticed.Add(notice);
                 if (notice == NoticeKind.Gained) Gained.Add((item, sub, level));
                 else Toasts.Add(Notices.Text(notice, item, sub, level));
                 break;

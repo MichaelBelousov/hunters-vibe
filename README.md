@@ -10,7 +10,7 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
 
     ./dev run                      # main menu: host or join
     ./dev run --host               # host and play straight away
-    ./dev zig-server               # dedicated server without Godot: [address:port] [--seed N] [--cheats], UDP 27015
+    ./dev zig-server               # dedicated server without Godot, Linux only: [address:port] [--seed N] [--cheats], UDP 27015
     ./dev server --port 27015      # the same server inside headless Godot, for one match
     ./dev join 192.168.1.5:27015 --name MIKE
     ./dev edit                     # open the editor
@@ -118,7 +118,7 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
   hashes of movement, of a riot and of whole worlds fail when any of that changes. If it was on purpose, update them; the one
   for movement is in both `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
 - `server/` Zig server: worlds, portals, rounds and the network protocol, which `server/src/protocol.zig` describes. It runs
-  on its own, or inside the game for whoever hosts. `zig build bench` measures the cost of a tick, also with crowded rooms
+  on its own, on io_uring (`server/src/Udp.zig`), or on any system inside the game for whoever hosts. `zig build bench` measures the cost of a tick, also with crowded rooms
 - `server/test/load/` plays against the real server over real sockets with more and more players, each in their own
   world, and fails if it falls behind: `./dev load --players 500,4000 --seconds 10`, or `--connect address:port` for one
   that is already running
@@ -127,6 +127,9 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 - `src/` Godot side: input, rendering, UI
 - `tests/core/` the client against the real server over a simulated lossy link; `tests/engine/` the whole game over UDP,
   played with emulated key and mouse events through gdUnit4. Rules and server have their own tests in `sim/` and `server/`
+
+Sounds are in `sounds/`, and `src/Sounds.cs` works out when to play them from what the client sees. The volume is in the main
+and pause menus. Every sound and its license is listed in `ATTRIBUTION.md`; a test fails if one is missing there.
 
 Art is geometry baked to pixels on first use (`core/Art/Voxel.cs`); every sprite is a method in `core/Art/Models.cs`.
 Weapon numbers and creature stats are tables in `sim/src/defs.zig`. `core/Sim/Defs.cs` only adds names and descriptions.

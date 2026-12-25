@@ -275,6 +275,61 @@ public class EngineTest
     }
 
     [TestCase]
+    public async Task EverySoundHasItsFilesAndIsCredited()
+    {
+        await Task.CompletedTask;
+        string credits = System.IO.File.ReadAllText(ProjectSettings.GlobalizePath("res://ATTRIBUTION.md"));
+        string[] names = Sounds.Cues.SelectMany(c => Enumerable.Range(1, c.Value.Takes).Select(i => $"{c.Key}_{i}")).Concat(Sounds.Loops.Keys).ToArray();
+        foreach (string name in names)
+        {
+            AssertObject(GD.Load<AudioStream>(Sounds.Path(name))).OverrideFailureMessage(name).IsNotNull();
+            AssertBool(credits.Contains($"| {name}.ogg |")).OverrideFailureMessage(name + " is not in ATTRIBUTION.md").IsTrue();
+        }
+        AssertThat(DirAccess.GetFilesAt("res://sounds").Where(f => f.EndsWith(".ogg")).Select(f => f[..^4]).Order().ToArray()).IsEqual(names.Order().ToArray());
+    }
+
+    [TestCase]
+    public async Task ThingsThatHappenAreHeard()
+    {
+        using var rig = new Rig(1);
+        await rig.Joined();
+        ClientNode c = rig.Clients[0];
+        var heard = new HashSet<string>();
+        c.Sounds.Played += name => heard.Add(name);
+        Task Hear(string name) => rig.Until(() => heard.Contains(name), name);
+        await rig.Until(() => c.Game.Move.Ground, "the player to land");
+        await rig.Ticks(30);
+        AssertBool(heard.Contains("hurt")).IsFalse();
+
+        rig.Click(0, MouseButton.Left, true);
+        await Hear("pistol");
+        rig.Click(0, MouseButton.Left, false);
+        await rig.Tap(0, Key.Space);
+        await Hear("jump");
+        await Hear("land");
+        rig.Press(0, Key.A);
+        await rig.Ticks(40);
+        rig.Press(0, Key.A, false);
+        rig.Press(0, Key.D);
+        await Hear("step");
+        rig.Press(0, Key.D, false);
+        rig.Game.SetBody(c.Game.Slot, 100, 0);
+        rig.Game.Hurt(c.Game.Slot, 20);
+        await Hear("hurt");
+        rig.Game.Give(c.Game.Slot, PickupKind.Weapon, (int)WeaponType.Laser);
+        await rig.Tap(0, Key.Key2);
+        await Hear("draw");
+        rig.Click(0, MouseButton.Left, true);
+        await Hear("laser_loop");
+        rig.Click(0, MouseButton.Left, false);
+        rig.Game.Give(c.Game.Slot, PickupKind.Weapon, (int)WeaponType.DiscCannon);
+        await rig.Tap(0, Key.Key3);
+        rig.Click(0, MouseButton.Left, true);
+        await Hear("disc");
+        rig.Click(0, MouseButton.Left, false);
+    }
+
+    [TestCase]
     public async Task TheWheelAndNumberKeysSwitchLoadouts()
     {
         using var rig = new Rig(1);

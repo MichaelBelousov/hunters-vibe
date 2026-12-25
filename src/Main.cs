@@ -26,7 +26,12 @@ public partial class Main : Node
         ulong seed = ulong.TryParse(Arg("--seed"), out ulong s) ? s : (ulong)System.Random.Shared.NextInt64();
         _name = Arg("--name") ?? _name;
 
-        if (!args.Contains("--shots")) Controls.File = "user://controls.cfg";
+        if (!args.Contains("--shots"))
+        {
+            Controls.File = "user://controls.cfg";
+            Volume.File = "user://sound.cfg";
+        }
+        Volume.Install();
         if (args.Contains("--server"))
         {
             if (!StartServer(port, seed, out string error))
@@ -107,6 +112,7 @@ public partial class Main : Node
         col.AddChild(Ui.Button($"HOST AND PLAY (PORT {Wire.DefaultPort})", () => { Remember(); Host(Wire.DefaultPort, (ulong)System.Random.Shared.NextInt64()); }));
         col.AddChild(address);
         col.AddChild(Ui.Button("JOIN SERVER", () => { Remember(); Join(_address, Wire.DefaultPort); }));
+        col.AddChild(Volume.Button());
         col.AddChild(Ui.Button("QUIT", () => GetTree().Quit()));
     }
 }

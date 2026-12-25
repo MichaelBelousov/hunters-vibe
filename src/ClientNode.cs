@@ -24,6 +24,7 @@ public partial class ClientNode : Node
     public ClientInput Input_ { get; } = new();
     public WorldView View { get; private set; } = null!;
     public Hud Hud { get; private set; } = null!;
+    public Sounds Sounds { get; private set; } = null!;
     public string PanelName => _panelName;
     public bool Paused => _panelName is "menu" or "controls";
     public bool ConsoleOpen => _console != null;
@@ -57,9 +58,11 @@ public partial class ClientNode : Node
         Game = new GameClient(link, _name);
         View = new WorldView(Game);
         Hud = new Hud(Game, View);
+        Sounds = new Sounds(Game, View);
         _ui = new CanvasLayer();
         AddChild(Input_);
         AddChild(View);
+        AddChild(Sounds);
         AddChild(_ui);
         _ui.AddChild(Hud);
         _top = new CanvasLayer { Layer = 2 };
@@ -81,6 +84,7 @@ public partial class ClientNode : Node
     {
         View.Frozen = Paused;
         if (!Paused) View.Mouse = Input_.Mouse;
+        Sounds.Advance((float)delta);
         View.Advance((float)delta);
     }
 
@@ -155,6 +159,7 @@ public partial class ClientNode : Node
 
     public void ClosePanel()
     {
+        if (_panelName == "inventory") Sounds.Play(this, "close");
         _panel?.QueueFree();
         _panel = null;
         _panelName = "";
@@ -179,6 +184,7 @@ public partial class ClientNode : Node
         c.AddChild(Ui.Label("PAUSED (THE WORLD IS NOT)", Ui.Gold));
         c.AddChild(Ui.Button("RESUME", ClosePanel));
         c.AddChild(Ui.Button("CONTROLS", OpenControls));
+        c.AddChild(Volume.Button());
         c.AddChild(Ui.Button("LEAVE", () => Leave("")));
     }
 
@@ -194,6 +200,7 @@ public partial class ClientNode : Node
     void OpenInventory()
     {
         _panel?.QueueFree();
+        Sounds.Play(this, "open");
         _panel = new InventoryPanel(Game);
         _panelName = "inventory";
         ShowCursor(false);

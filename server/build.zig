@@ -5,11 +5,12 @@ pub fn build(b: *std.Build) void {
     const optimize = b.standardOptimizeOption(.{});
     const sim = b.dependency("bounty_sim", .{ .target = target, .optimize = optimize }).module("sim");
 
+    const linux = target.result.os.tag == .linux;
     const exe = b.addExecutable(.{ .name = "bounty-server", .root_module = module(b, "src/main.zig", target, optimize, sim) });
-    b.installArtifact(exe);
+    if (linux) b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
     run.addPassthruArgs();
-    b.step("run", "Run the server: [address:port]").dependOn(&run.step);
+    b.step("run", "Run the server, on Linux: [address:port]").dependOn(&run.step);
 
     // What the game loads: the rules, and the server for whoever hosts.
     const lib = b.addLibrary(.{ .name = "bounty_sim", .linkage = .dynamic, .root_module = module(b, "src/c_api.zig", target, optimize, sim) });
@@ -33,7 +34,9 @@ pub fn build(b: *std.Build) void {
     const tests = b.addTest(.{ .root_module = module(b, "src/Server.zig", target, optimize, sim) });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
-    if (target.result.os.tag == .linux) {
+    if (linux) {
+        const udp = b.addTest(.{ .root_module = module(b, "src/Udp.zig", target, optimize, sim) });
+        test_step.dependOn(&b.addRunArtifact(udp).step);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = load_module })).step);
     }
 }

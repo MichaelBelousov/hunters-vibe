@@ -27,7 +27,7 @@ public partial class InventoryPanel : Control
         for (int i = 0; i < Recipe.All.Length; i++)
         {
             int k = i;
-            Button b = Ui.Button(Recipe.All[i].Name, () => _c.Craft(k));
+            Button b = Ui.Button(Recipe.All[i].Name, () => _c.Craft(k), sound: "craft");
             AddChild(b);
             _craft.Add(b);
         }
@@ -115,13 +115,19 @@ public partial class InventoryPanel : Control
         else if (Held != null && (b.Pressed || _mouse.DistanceTo(_pressedAt) > 5)) Release(Held);
     }
 
+    void Drop(Action order)
+    {
+        Sounds.Play(this, "drop");
+        order();
+    }
+
     void Release(Item i)
     {
         if (Target(i) is { } t)
         {
-            if (t.X >= 0 && t.Y >= 0 && _c.Bag.WouldMove(i, t.Zone, t.X, t.Y, _rot)) _c.MoveItem(i.Id, t.Zone, t.X, t.Y, _rot);
+            if (t.X >= 0 && t.Y >= 0 && _c.Bag.WouldMove(i, t.Zone, t.X, t.Y, _rot)) Drop(() => _c.MoveItem(i.Id, t.Zone, t.X, t.Y, _rot));
         }
-        else if (!Frame.HasPoint(_mouse)) _c.Discard(i.Id);
+        else if (!Frame.HasPoint(_mouse)) Drop(() => _c.Discard(i.Id));
         _held = -1;
     }
 

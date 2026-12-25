@@ -53,9 +53,10 @@ public static class Ui
         return l;
     }
 
-    public static Button Button(string text, Action pressed, bool enabled = true)
+    public static Button Button(string text, Action pressed, bool enabled = true, string sound = "click")
     {
         var b = new Button { Text = text, Disabled = !enabled, Alignment = HorizontalAlignment.Left, FocusMode = Control.FocusModeEnum.None };
+        b.Pressed += () => Sounds.Play(b, sound);
         b.Pressed += pressed;
         return b;
     }

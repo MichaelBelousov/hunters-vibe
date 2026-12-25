@@ -19,7 +19,7 @@ const usage =
     \\usage: load [options]
     \\  --players 250,500,1000,2000  how many play at each step, each adding to the last
     \\  --seconds 8                  how long to measure each step
-    \\  --threads N                  threads to play from, by default one for every 500 players
+    \\  --threads N                  threads to play from, by default one for every 250 players
     \\  --connect ADDRESS:PORT       test a server that is already running instead of starting one
     \\  --verbose                    show what the started server logs
     \\
@@ -113,7 +113,7 @@ pub fn main(init: std.process.Init) !u8 {
     for (clients, 0..) |*c, i| c.* = .init(try connect(address), i);
 
     const cpus = try std.Thread.getCpuCount();
-    const count = @min(total, options.threads orelse std.math.clamp(total / 500, 1, @min(max_threads, @max(1, cpus / 2))));
+    const count = @min(total, options.threads orelse std.math.clamp(total / 250, 1, @min(max_threads, @max(1, cpus / 2))));
     const workers = try arena.alloc(Worker, count);
     const threads = try arena.alloc(std.Thread, count);
     for (workers, 0..) |*w, i| w.* = try .init(io, clients[share(total, i, count)..share(total, i + 1, count)]);
