@@ -225,7 +225,7 @@ public sealed partial class RoomSim
         if (p.Floating) return;
         p.Vel.Y = MathF.Min(260, p.Vel.Y + 700 * Dt);
         if (Body.CellAt(Grid, p.Pos).Fluid != Fluid.None) p.Vel.Y = MathF.Min(p.Vel.Y, 30);
-        Hit h = Body.Move(Grid, ref p.Pos, ref p.Vel, p.Half, Dt, false, false, GateFilter.Closed);
+        Hit h = Body.Move(Grid, ref p.Pos, ref p.Vel, p.Half, Dt, false, false);
         if ((h & Hit.Floor) != 0) p.Vel.X *= 0.8f;
         Contain(p);
         if (p.DroppedBy != null && Vector2.Distance(p.DroppedBy.Pos, p.Pos) > 48) p.DroppedBy = null;

@@ -174,7 +174,7 @@ public partial class Hud : Control
             }
         }
         foreach (Gate g in _c.Room.Gates)
-            if (GateFilter.Overlaps(g, self, new System.Numerics.Vector2(26, 20)) && !PlayerMove.Has(_c.Abilities, g.Ability))
+            if (g.Overlaps(self, new System.Numerics.Vector2(26, 20)) && !PlayerMove.Has(_c.Abilities, g.Ability))
             {
                 bool key = ItemInfo.IsKey(PickupKind.Ability, (int)g.Ability);
                 text = $"{(key ? "LOCKED" : "SEALED")}: NEEDS {AbilityInfo.Name(g.Ability)}";

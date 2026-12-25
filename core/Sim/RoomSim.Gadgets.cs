@@ -116,7 +116,7 @@ public sealed partial class RoomSim
             Vector2 p = at + new Vector2((k % 3 - 1) * r * 4, (k / 3 - 2) * r * 4);
             if (r == 0) p = at;
             if (p.X < 8 + half.X || p.X > WidthPx - 8 - half.X || p.Y < 8 + half.Y || p.Y > HeightPx - 8 - half.Y) continue;
-            if (!Body.Overlaps(Grid, p, half) && !Gates.Any(g => GateFilter.Overlaps(g, p, half))) return p;
+            if (!Body.Overlaps(Grid, p, half) && !Gates.Any(g => g.Overlaps(p, half))) return p;
         }
         return null;
     }

@@ -5,7 +5,7 @@ reach the center of their own map and shut down the giant computer there (the Le
 
 ## Running
 
-Needs the .NET build of Godot 4.4.1. The distro `godot` package has no C# support, so `./dev` uses the copy in
+Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot` package has no C# support, so `./dev` uses the copy in
 `tools/godot/` (gitignored), or whatever `GODOT_BIN` points at.
 
     ./dev run                      # main menu: host or join
@@ -101,6 +101,11 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 
 ## Layout
 
+- `sim/` Zig rules shared by every side: tile grid queries, collision and player movement. `core/Core.csproj` builds it into a
+  native library that `core/Native/SimLib.cs` calls. A recorded hash is checked from both languages, so if movement is
+  changed on purpose, update it in `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
+- `server/` Zig server that imports `sim/` directly. Early: players join, move and see each other in one fixed arena, and
+  the game client cannot connect to it yet. `./dev zig-server [address:port]` runs it, `zig build bench` measures it
 - `core/` plain C# with no Godot reference: world generation, simulation, protocol, server, client prediction, art baking
 - `src/` Godot side: ENet transport, input, rendering, UI
 - `tests/core/` rules and networking over a simulated lossy link; `tests/engine/` real server and clients over ENet,

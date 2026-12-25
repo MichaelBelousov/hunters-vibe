@@ -6,6 +6,36 @@
     <Nullable>enable</Nullable>
     <LangVersion>12</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsRidAgnostic>false</IsRidAgnostic>
   </PropertyGroup>
+
+  <!-- The Zig rules library, built for the platform being published or, by default, this machine. -->
+  <PropertyGroup>
+    <SimRid>$(RuntimeIdentifier)</SimRid>
+    <SimRid Condition="'$(SimRid)' == ''">$([System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier)</SimRid>
+    <SimCpu>x86_64</SimCpu>
+    <SimCpu Condition="$(SimRid.EndsWith('arm64'))">aarch64</SimCpu>
+    <SimTarget>$(SimCpu)-linux-gnu</SimTarget>
+    <SimFile>lib/libbounty_sim.so</SimFile>
+    <SimTarget Condition="$(SimRid.StartsWith('win'))">$(SimCpu)-windows-gnu</SimTarget>
+    <SimFile Condition="$(SimRid.StartsWith('win'))">bin/bounty_sim.dll</SimFile>
+    <SimTarget Condition="$(SimRid.StartsWith('osx'))">$(SimCpu)-macos</SimTarget>
+    <SimFile Condition="$(SimRid.StartsWith('osx'))">lib/libbounty_sim.dylib</SimFile>
+    <SimDir>$(MSBuildThisFileDirectory)../sim/</SimDir>
+    <SimOut>$(SimDir)zig-out/$(SimTarget)/</SimOut>
+  </PropertyGroup>
+  <ItemGroup>
+    <SimSource Include="$(SimDir)src/**/*.zig;$(SimDir)build.zig;$(SimDir)build.zig.zon" />
+    <None Include="$(SimOut)$(SimFile)" Link="$([System.IO.Path]::GetFileName('$(SimFile)'))" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <!-- Godot loads assemblies from memory, which hides the library lying next to them. Exports use the normal lookup. -->
+  <ItemGroup Condition="!$(Configuration.StartsWith('Export'))">
+    <AssemblyMetadata Include="SimLibPath" Value="$([System.IO.Path]::GetFullPath('$(SimOut)$(SimFile)'))" />
+    <InternalsVisibleTo Include="BountyHunters" />
+  </ItemGroup>
+  <Target Name="BuildSim" BeforeTargets="BeforeBuild;AssignTargetPaths" Inputs="@(SimSource)" Outputs="$(SimOut)$(SimFile)">
+    <Exec Command="zig build -Dtarget=$(SimTarget) -Doptimize=safe --prefix &quot;$(SimOut)&quot;" WorkingDirectory="$(SimDir)" />
+    <Touch Files="$(SimOut)$(SimFile)" />
+  </Target>
 </Project>

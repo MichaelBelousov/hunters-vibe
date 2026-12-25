@@ -7,7 +7,10 @@ public enum SpawnKind : byte { Creature, Flora, Crate, Lamp, Terminal, Portal, W
 
 public readonly record struct Spawn(SpawnKind Kind, byte Sub, Vector2 Pos, bool Elite = false);
 
-public readonly record struct Gate(Ability Ability, float X0, float Y0, float X1, float Y1);
+public readonly record struct Gate(Ability Ability, float X0, float Y0, float X1, float Y1)
+{
+    public bool Overlaps(Vector2 p, Vector2 half) => p.X + half.X > X0 && p.X - half.X < X1 && p.Y + half.Y > Y0 && p.Y - half.Y < Y1;
+}
 
 public sealed class RoomLayout
 {

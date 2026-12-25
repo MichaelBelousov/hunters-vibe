@@ -1,0 +1,26 @@
+//! C ABI for core/Native/SimLib.cs. Functions borrow the caller's memory for the duration of the call.
+const sim = @import("sim");
+const Vec2 = sim.Vec2;
+
+/// Struct sizes, so a caller built against another layout can refuse to start.
+export fn bh_layout() u64 {
+    return @as(u64, @sizeOf(sim.MoveState)) | @as(u64, @sizeOf(sim.Input)) << 16 |
+        @as(u64, @sizeOf(sim.Cell)) << 32 | @as(u64, @sizeOf(sim.Gate)) << 48;
+}
+
+export fn bh_mat_flags(mat: u8) u32 {
+    return @bitCast(@as(sim.Mat, @fromBackingInt(@intCast(mat))).flags());
+}
+
+export fn bh_player_step(s: *sim.MoveState, input: *const sim.Input, g: sim.Grid, gates: ?[*]const sim.Gate, gate_count: u32, abilities: u32) void {
+    const list: []const sim.Gate = if (gates) |p| p[0..gate_count] else &.{};
+    sim.player.step(s, input.*, g, list, abilities);
+}
+
+export fn bh_body_move(g: sim.Grid, pos: *Vec2, vel: *Vec2, half: *const Vec2, dt: f32, grounded: bool, drop: bool) u32 {
+    return @bitCast(sim.body.move(g, pos, vel, half.*, .{ .dt = dt, .grounded = grounded, .drop = drop }));
+}
+
+export fn bh_body_overlaps(g: sim.Grid, pos: *const Vec2, half: *const Vec2) bool {
+    return sim.body.overlaps(g, pos.*, half.*);
+}

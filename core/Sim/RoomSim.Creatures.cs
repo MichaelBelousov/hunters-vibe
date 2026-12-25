@@ -57,7 +57,7 @@ public sealed partial class RoomSim
             c.Vel.Y = MathF.Min(300, c.Vel.Y + (swim ? 250 : 800) * Dt);
             if (swim) c.Vel.Y = MathF.Min(c.Vel.Y, 50);
         }
-        Hit h = Body.Move(Grid, ref c.Pos, ref c.Vel, c.Half, Dt, c.Ground && c.Vel.Y >= 0, false, GateFilter.Closed);
+        Hit h = Body.Move(Grid, ref c.Pos, ref c.Vel, c.Half, Dt, c.Ground && c.Vel.Y >= 0, false);
         c.Ground = (h & Hit.Floor) != 0;
         c.Jumped = !c.Ground && c.Jumped;
         if ((h & Hit.Wall) != 0) OnWall(c, h);

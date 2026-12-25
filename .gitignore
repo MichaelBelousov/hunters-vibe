@@ -8,3 +8,6 @@ shots/
 gdunit4_testadapter*/
 *.translation
 export/
+zig-out/
+.zig-cache/
+zig-pkg/

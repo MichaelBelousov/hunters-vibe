@@ -1,0 +1,8 @@
+.{
+    .name = .bounty_server,
+    .version = "0.0.0",
+    .fingerprint = 0x5b24e5f5cb5f8a33,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{ .bounty_sim = .{ .path = "../sim" } },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

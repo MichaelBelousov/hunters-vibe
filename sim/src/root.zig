@@ -1,0 +1,23 @@
+//! Game rules shared by the Zig server and, through c_api.zig, the C# client. Everything here is a pure function of its
+//! arguments: no allocation, clocks or globals, so both sides compute identical results.
+pub const grid = @import("grid.zig");
+pub const body = @import("body.zig");
+pub const player = @import("player.zig");
+pub const Vec2 = @import("Vec2.zig").Vec2;
+
+pub const Cell = grid.Cell;
+pub const Mat = grid.Mat;
+pub const Fluid = grid.Fluid;
+pub const Grid = grid.Grid;
+pub const Gate = body.Gate;
+pub const Ability = body.Ability;
+pub const Input = player.Input;
+pub const Buttons = player.Buttons;
+pub const MoveState = player.MoveState;
+
+test {
+    _ = grid;
+    _ = body;
+    _ = player;
+    _ = @import("golden_test.zig");
+}

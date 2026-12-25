@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./dev build|run|edit|server|join|test|shots [args...]
+# Usage: ./dev build|run|edit|server|zig-server|join|test|shots [args...]
 set -euo pipefail
 cd "$(dirname "$0")"
 export GODOT_BIN="${GODOT_BIN:-$PWD/tools/godot/Godot_v4.4.1-stable_mono_linux_x86_64/Godot_v4.4.1-stable_mono_linux.x86_64}"
@@ -12,13 +12,16 @@ case "$cmd" in
   run) build && exec "$GODOT_BIN" --path . -- "$@" ;;
   edit) exec "$GODOT_BIN" --path . -e ;;
   server) build && exec "$GODOT_BIN" --headless --path . -- --server "$@" ;;
+  zig-server) cd server && exec zig build run -Doptimize=safe -- "$@" ;;
   join) build && exec "$GODOT_BIN" --path . -- --join "${1:-127.0.0.1}" "${@:2}" ;;
   shots) build && mkdir -p shots && exec xvfb-run -a "$GODOT_BIN" --path . --audio-driver Dummy --rendering-driver opengl3 -- --shots "$@" ;;
   test)
+    (cd sim && zig build test)
+    (cd server && zig build test)
     build
     if [ $# -gt 0 ]; then suite one "$1"; exit; fi
     pids=()
-    for s in WorldTest SimTest NetTest EngineTest; do suite "$s" "FullyQualifiedName~$s" & pids+=($!); done
+    for s in WorldTest SimTest SimLibTest NetTest EngineTest; do suite "$s" "FullyQualifiedName~$s" & pids+=($!); done
     code=0
     for p in "${pids[@]}"; do wait "$p" || code=1; done
     exit $code ;;
