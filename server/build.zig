@@ -20,8 +20,22 @@ pub fn build(b: *std.Build) void {
     const bench = b.addExecutable(.{ .name = "bounty-bench", .root_module = module(b, "src/bench.zig", target, .safe, fast_sim) });
     b.step("bench", "Measure tick cost on one core").dependOn(&b.addRunArtifact(bench).step);
 
+    const protocol = module(b, "src/protocol.zig", target, .safe, fast_sim);
+    const load_module = module(b, "test/load/main.zig", target, .safe, fast_sim);
+    load_module.addImport("protocol", protocol);
+    const fast_server = b.addExecutable(.{ .name = "bounty-server", .root_module = module(b, "src/main.zig", target, .safe, fast_sim) });
+    const load = b.addRunArtifact(b.addExecutable(.{ .name = "bounty-load", .root_module = load_module }));
+    load.addArtifactArg(fast_server);
+    load.addPassthruArgs();
+    load.stdio = .inherit;
+    b.step("load", "Play against a server with thousands of simulated players: [--help]").dependOn(&load.step);
+
     const tests = b.addTest(.{ .root_module = module(b, "src/Server.zig", target, optimize, sim) });
-    b.step("test", "Run tests").dependOn(&b.addRunArtifact(tests).step);
+    const test_step = b.step("test", "Run tests");
+    test_step.dependOn(&b.addRunArtifact(tests).step);
+    if (target.result.os.tag == .linux) {
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = load_module })).step);
+    }
 }
 
 fn module(b: *std.Build, path: []const u8, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, sim: *std.Build.Module) *std.Build.Module {

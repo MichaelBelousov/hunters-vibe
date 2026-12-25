@@ -231,6 +231,11 @@ public partial class Shots : Node
         await Save("console");
         Key("console", true);
         _client.ToggleDebug();
+        _client.Game.Gained.Add((PickupKind.Ingredient, 0, 3));
+        _client.Game.Gained.Add((PickupKind.Medkit, 0, 1));
+        Aim(200, 203);
+        await Frames(10);
+        await Save("debug_tile");
         Aim(400, 150);
         await Frames(10);
         await Save("debug_hud");

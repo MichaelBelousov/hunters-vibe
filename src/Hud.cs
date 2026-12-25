@@ -13,6 +13,8 @@ public partial class Hud : Control
     readonly GameClient _c;
     readonly WorldView _view;
     readonly List<(string Text, float Age)> _toasts = new();
+    const float GainTime = 1.6f;
+    readonly List<(PickupKind Kind, int Sub, int Count, float Age)> _gains = new();
     float _time;
     public bool BigMap { get; set; }
 
@@ -35,7 +37,33 @@ public partial class Hud : Control
             if (_toasts[i].Age > 5) _toasts.RemoveAt(i);
         }
         if (_toasts.Count > 5) _toasts.RemoveAt(0);
+        foreach (var (kind, sub, count) in _c.Gained)
+        {
+            int i = _gains.FindIndex(g => g.Kind == kind && g.Sub == sub);
+            if (i < 0) _gains.Add((kind, sub, count, 0));
+            else _gains[i] = (kind, sub, _gains[i].Count + count, 0);
+        }
+        _c.Gained.Clear();
+        for (int i = _gains.Count - 1; i >= 0; i--)
+        {
+            _gains[i] = _gains[i] with { Age = _gains[i].Age + (float)delta };
+            if (_gains[i].Age > GainTime) _gains.RemoveAt(i);
+        }
         QueueRedraw();
+    }
+
+    public IEnumerable<string> Gains => _gains.Select(g => $"+{g.Count} {ItemInfo.Name(g.Kind, g.Sub)}");
+
+    void DrawGains()
+    {
+        Vector2 at = (_view.SelfPos - _view.CameraOrigin).Round() - new Vector2(0, 16);
+        int line = 0;
+        foreach (string text in Gains)
+        {
+            float age = _gains[line].Age;
+            this.Text(at - new Vector2(0, line * 10), text, new Color(Ui.Ink, Math.Clamp((GainTime - age) * 2.5f, 0, 1)), HorizontalAlignment.Center);
+            line++;
+        }
     }
 
     void Meter(Vector2 at, Vector2 size, float k, Color c)
@@ -92,6 +120,7 @@ public partial class Hud : Control
             var (t, age) = _toasts[i];
             this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core ? 36 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
         }
+        if (_c.Alive) DrawGains();
         Prompt();
         BossBar();
         if (_c.KilledBy is { } by)

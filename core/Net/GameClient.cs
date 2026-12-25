@@ -91,6 +91,8 @@ public sealed class GameClient
     public Dictionary<int, List<(int X, int Y, RoomKind Kind)>> Markers { get; } = new();
     public List<RosterEntry> Roster { get; } = new();
     public List<string> Toasts { get; } = new();
+    /// Small things picked up since the interface last emptied this.
+    public List<(PickupKind Kind, int Sub, int Count)> Gained { get; } = new();
     public List<Fx> Fx { get; } = new();
     public List<int> ChangedTiles { get; } = new();
     public (int Id, string Name)? Victor { get; private set; }
@@ -292,7 +294,11 @@ public sealed class GameClient
                     Roster.Add(new RosterEntry(r.U8(), r.Text(), r.U16(), r.U16(), r.U8(), r.U8(), r.U8()));
                 break;
             case Wire.Message.Text: Toasts.Add(r.Text()); break;
-            case Wire.Message.Notice: Toasts.Add(Notices.Text((NoticeKind)r.U8(), (PickupKind)r.U8(), r.U8(), r.U8())); break;
+            case Wire.Message.Notice:
+                var (notice, item, sub, level) = ((NoticeKind)r.U8(), (PickupKind)r.U8(), r.U8(), r.U8());
+                if (notice == NoticeKind.Gained) Gained.Add((item, sub, level));
+                else Toasts.Add(Notices.Text(notice, item, sub, level));
+                break;
             case Wire.Message.Claimed:
                 r.U8();
                 string victim = r.Text();

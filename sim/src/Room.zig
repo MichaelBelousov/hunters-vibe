@@ -865,7 +865,9 @@ fn take(r: *Room, e: *Ent, k: *Ent) void {
         const idle = Bag.isGear(kind, i.item) and p.bag.worn(kind, i.item) == 0;
         r.notify(e, if (idle) .took_idle_gear else .took_ability, kind, i.item, i.level);
         r.emit(.pulse, k.pos, .init(60, 0), 2);
-    } else if (kind != .ingredient) {
+    } else if (kind == .ingredient or kind == .medkit) {
+        r.notify(e, .gained, kind, i.item, i.count - left);
+    } else {
         const packed_away = kind == .weapon and p.bag.view()[p.bag.len - 1].place.zone == .pack;
         r.notify(e, if (packed_away) .took_to_pack else .took, kind, i.item, i.level);
     }

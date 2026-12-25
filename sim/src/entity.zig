@@ -286,9 +286,10 @@ pub const Notice = extern struct {
     /// Pickup kind and sub id of the item concerned.
     item_kind: u8 = 0,
     item: u8 = 0,
+    /// For `gained`, how many.
     level: u8 = 0,
 
-    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged };
+    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged, gained };
 };
 
 pub const Event = extern struct {

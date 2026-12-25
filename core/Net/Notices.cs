@@ -4,7 +4,7 @@ using Bounty.Core.World;
 namespace Bounty.Core.Net;
 
 /// Matches Notice.Kind_ in sim/src/entity.zig.
-public enum NoticeKind : byte { NoRoom, TookAbility, TookIdleGear, Took, TookToPack, NoOtherLayout, NearlyBroken, Broke, BossAwake, BossOpen, BossEnraged }
+public enum NoticeKind : byte { NoRoom, TookAbility, TookIdleGear, Took, TookToPack, NoOtherLayout, NearlyBroken, Broke, BossAwake, BossOpen, BossEnraged, Gained }
 
 /// Words for what the server only sends as numbers.
 static class Notices

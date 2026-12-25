@@ -1,23 +1,26 @@
 using Bounty.Core.Net;
 using Bounty.Core.Sim;
+using Bounty.Core.World;
 using Godot;
 
 namespace Bounty;
 
 /// Every item in the game in a scrolling list. The wheel scrolls and a click spawns, but only while the mouse is over it,
-/// so the game stays playable with the list open.
+/// so the game stays playable with the list open. Elsewhere the mouse shows what the tile under it is.
 public partial class DebugHud : Control
 {
     const int Row = 11, Rows = 13, Head = 14;
     readonly GameClient _c;
     readonly ClientInput _input;
+    readonly WorldView _view;
     int _top, _flash = -1;
     float _flashTime;
 
-    public DebugHud(GameClient c, ClientInput input)
+    public DebugHud(GameClient c, ClientInput input, WorldView view)
     {
         _c = c;
         _input = input;
+        _view = view;
         MouseFilter = MouseFilterEnum.Stop;
         Position = new Vector2(366, 84);
         Size = new Vector2(108, Head + Rows * Row + 3);
@@ -54,6 +57,37 @@ public partial class DebugHud : Control
         QueueRedraw();
     }
 
+    /// What fills the tile under the mouse and what that does, or empty outside the room.
+    public (string Name, string Traits) TileUnder()
+    {
+        if (_c.Room is not { } room) return ("", "");
+        Vector2 at = ((_view.Mouse + _view.CameraOrigin) / TileGrid.Tile).Floor();
+        var (x, y) = ((int)at.X, (int)at.Y);
+        if (!room.Grid.In(x, y)) return ("", "");
+        Cell c = room.Grid.At(x, y);
+        var parts = new List<string>();
+        if (c.Mat != Mat.Empty) parts.Add(c.Mat.ToString());
+        if (c.Fluid != Fluid.None && c.Level > 0) parts.Add($"{c.Fluid} {c.Level}/8");
+        if (parts.Count == 0) parts.Add($"Open, {room.Theme}");
+        if (c.Fire > 0) parts.Add("on fire");
+        string traits = string.Join(", ", Enum.GetValues<MatFlags>().Where(f => f != MatFlags.None && Mats.Has(c.Mat, f)));
+        return (string.Join(", ", parts).ToUpperInvariant(), traits.ToUpperInvariant());
+    }
+
+    void DrawTile()
+    {
+        var (name, traits) = TileUnder();
+        if (name == "") return;
+        Vector2 cam = _view.CameraOrigin, mouse = _view.Mouse;
+        Vector2 corner = ((mouse + cam) / TileGrid.Tile).Floor() * TileGrid.Tile - cam - Position;
+        DrawRect(new Rect2(corner, new Vector2(TileGrid.Tile, TileGrid.Tile)), new Color(1, 1, 1, 0.5f), false);
+        float wide = Math.Max(name.Length, traits.Length) * 6 + 4, tall = traits == "" ? 12 : 22;
+        var at = new Vector2(Math.Clamp(mouse.X + 9, 0, WorldView.View.X - wide), Math.Clamp(mouse.Y + 9, 0, WorldView.View.Y - tall)) - Position;
+        DrawRect(new Rect2(at, new Vector2(wide, tall)), new Color(0.03f, 0.03f, 0.06f, 0.8f));
+        this.Text(at + new Vector2(2, 9), name, Ui.Ink);
+        if (traits != "") this.Text(at + new Vector2(2, 19), traits, Ui.Dim);
+    }
+
     static Color Tint(PickupKind k) => k switch
     {
         PickupKind.Weapon => Ui.Ink, PickupKind.Ability => new Color(0.8f, 0.6f, 1), PickupKind.Module => new Color(0.5f, 0.85f, 1),
@@ -85,7 +119,11 @@ public partial class DebugHud : Control
             DrawRect(new Rect2(spot - new Vector2(24, 24), new Vector2(48, 48)), new Color(0.05f, 0.055f, 0.09f, 0.9f));
             DrawTexture(pic.Tex, (spot - pic.Pivot).Round());
         }
-        if (!new Rect2(Vector2.Zero, Size).HasPoint(mouse)) return;
+        if (!new Rect2(Vector2.Zero, Size).HasPoint(mouse))
+        {
+            DrawTile();
+            return;
+        }
         foreach (Vector2 d in new[] { Vector2.Right, Vector2.Left, Vector2.Up, Vector2.Down }) DrawLine(mouse + d * 2, mouse + d * 5, new Color(1, 0.9f, 0.6f));
     }
 }

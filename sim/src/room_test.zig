@@ -633,7 +633,7 @@ const Hash = struct {
 test "a riot plays out the same in every build" {
     var hash: Hash = .{};
     for (1..6) |seed| try riot(seed, 256, 600, &hash);
-    try testing.expectEqual(10165121917929694808, hash.value);
+    try testing.expectEqual(8019303225778848711, hash.value);
 }
 
 test "a room too small for all that goes on drops things instead of failing" {
@@ -753,6 +753,20 @@ test "switching away with the trigger held does not fire on coming back" {
     a.r.run(a.get(p).?, .{ .select_layout = 0 });
     a.hold(p, .{}, null, 3);
     try testing.expectEqual(4, a.weapon(p, .bombs).weapon.mag);
+}
+
+test "picking up small things says what and how many" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    a.r.notices.len = 0;
+    _ = a.r.drop(.ingredient, 1, a.get(p).?.pos, .{ .count = 3 });
+    a.hold(p, .{}, null, 60);
+    try testing.expectEqual(1, a.r.notices.len);
+    const n = a.r.notices.slice()[0];
+    try testing.expectEqual(.gained, n.kind);
+    try testing.expectEqual(1, n.item);
+    try testing.expectEqual(3, n.level);
 }
 
 test "a broken weapon leaves its owner with the sidearm" {

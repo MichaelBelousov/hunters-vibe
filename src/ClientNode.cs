@@ -138,7 +138,7 @@ public partial class ClientNode : Node
     {
         if (_debug == null)
         {
-            _debug = new DebugHud(Game, Input_);
+            _debug = new DebugHud(Game, Input_, View);
             _ui.AddChild(_debug);
             _ui.MoveChild(_debug, Hud.GetIndex() + 1);
             return;

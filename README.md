@@ -15,6 +15,7 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
     ./dev join 192.168.1.5:27015 --name MIKE
     ./dev edit                     # open the editor
     ./dev test                     # all suites in parallel
+    ./dev load                     # play against the Zig server with up to 2000 simulated players (Linux)
     ./dev shots                    # render staged screenshots to shots/ (needs xvfb)
     ./dev export                   # Windows and macOS zips in export/
     ./dev smoke                    # check those zips, and run the Windows one in Wine (needs wine, xvfb)
@@ -37,7 +38,8 @@ You can hold your breath for 12 seconds. The bar only shows while it is not full
 In the inventory: drag to move, R rotates what you are dragging, right click uses or equips, drag outside to drop.
 
 In debug builds (anything started through `./dev`), the backquote key opens a console at the bottom of the screen. `/debug`
-toggles a list of every item: scroll it with the wheel and click to spawn. The server has to be a debug build too.
+toggles a list of every item: scroll it with the wheel and click to spawn. While it is open, the mouse
+also shows what the tile under it is. The server has to be a debug build too.
 
 ## Inventory
 
@@ -116,7 +118,10 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
   hashes of movement, of a riot and of whole worlds fail when any of that changes. If it was on purpose, update them; the one
   for movement is in both `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
 - `server/` Zig server: worlds, portals, rounds and the network protocol, which `server/src/protocol.zig` describes. It runs
-  on its own, or inside the game for whoever hosts. `zig build bench` measures it
+  on its own, or inside the game for whoever hosts. `zig build bench` measures the cost of a tick, also with crowded rooms
+- `server/test/load/` plays against the real server over real sockets with more and more players, each in their own
+  world, and fails if it falls behind: `./dev load --players 500,4000 --seconds 10`, or `--connect address:port` for one
+  that is already running
 - `core/` plain C# with no Godot reference: client state, client half of the protocol, art baking. `core/Core.csproj`
   builds `server/` into the native library that `core/Native/` and `core/Net/LocalServer.cs` call
 - `src/` Godot side: input, rendering, UI

@@ -247,6 +247,14 @@ public class EngineTest
         AssertObject(c.Debug).IsNotNull();
         await rig.Ticks(3);
 
+        TileGrid grid = c.Game.Room!.Grid;
+        Vector2 foot = c.View.SelfPos - c.View.CameraOrigin + new Vector2(0, 14);
+        rig.Aim(0, foot);
+        await rig.Ticks(3);
+        Vector2 tile = ((c.View.Mouse + c.View.CameraOrigin) / TileGrid.Tile).Floor();
+        Mat under = grid.At((int)tile.X, (int)tile.Y).Mat;
+        AssertString(c.Debug!.TileUnder().Name).Contains(under == Mat.Empty ? "OPEN" : under.ToString().ToUpperInvariant());
+
         rig.Aim(0, c.Debug!.Reveal(0));
         rig.Click(0, MouseButton.WheelDown, true);
         rig.Click(0, MouseButton.WheelDown, false);
