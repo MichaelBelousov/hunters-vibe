@@ -1,11 +1,5 @@
 namespace Bounty.Core.World;
 
-/// Everything that opens a door: worn abilities, one keycard per ring, then the world's generator, which is not carried.
-public enum Ability : byte { None, PhaseDash, GravBoots, ThermalShell, RedKey, GreenKey, WhiteKey, CorePower }
-public enum RoomKind : byte { Normal, Portal, Vault, Cache, Core, Generator, Security }
-public enum Theme : byte { Cavern, Fungal, Flooded, Ice, Magma, Base, Living }
-public enum Side : byte { Left, Right, Up, Down }
-
 public sealed class Exit
 {
     public required Side Side;

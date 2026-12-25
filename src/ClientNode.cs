@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using Bounty.Core.Net;
 using Bounty.Core.Sim;
 using Godot;
@@ -17,13 +18,14 @@ public partial class ClientNode : Node
     DebugHud? _debug;
     string _panelName = "";
     float _dialing;
-    ENetTransport? _net;
 
+    /// Null if the server's address could not be found.
     public GameClient Game { get; private set; } = null!;
     public ClientInput Input_ { get; } = new();
     public WorldView View { get; private set; } = null!;
     public Hud Hud { get; private set; } = null!;
     public string PanelName => _panelName;
+    public bool Paused => _panelName is "menu" or "controls";
     public bool ConsoleOpen => _console != null;
     public DebugHud? Debug => _debug;
     public event Action<string>? Left;
@@ -35,20 +37,24 @@ public partial class ClientNode : Node
         _name = name;
     }
 
-    public ClientNode() : this("127.0.0.1", Protocol.DefaultPort, "HUNTER") { }
+    public ClientNode() : this("127.0.0.1", Wire.DefaultPort, "HUNTER") { }
 
     public override void _Ready()
     {
-        ClientInput.InstallActions();
-        _net = ENetTransport.Dial(_host, _port, out Error err);
-        if (_net == null)
+        Controls.Install();
+        ILink link;
+        try
         {
-            Callable.From(() => Left?.Invoke($"CANNOT DIAL: {err}")).CallDeferred();
+            link = new UdpLink(_host, _port);
+        }
+        catch (SocketException e)
+        {
+            Callable.From(() => Left?.Invoke($"CANNOT DIAL: {e.SocketErrorCode}")).CallDeferred();
             SetPhysicsProcess(false);
             SetProcess(false);
             return;
         }
-        Game = new GameClient(_net, _name);
+        Game = new GameClient(link, _name);
         View = new WorldView(Game);
         Hud = new Hud(Game, View);
         _ui = new CanvasLayer();
@@ -64,7 +70,7 @@ public partial class ClientNode : Node
 
     public override void _PhysicsProcess(double delta)
     {
-        Vector2 d = Input_.Mouse + View.CameraOrigin - View.SelfPos;
+        Vector2 d = (Paused ? View.Mouse : Input_.Mouse) + View.CameraOrigin - View.SelfPos;
         Btn b = Input_.Take();
         Game.Tick(_panel == null && _console == null ? b : Btn.None, d.Angle());
         if (Game.Link == LinkState.Connecting && (_dialing += (float)delta) > DialTimeout) Leave("NO ANSWER FROM SERVER");
@@ -73,7 +79,8 @@ public partial class ClientNode : Node
 
     public override void _Process(double delta)
     {
-        View.Mouse = Input_.Mouse;
+        View.Frozen = Paused;
+        if (!Paused) View.Mouse = Input_.Mouse;
         View.Advance((float)delta);
     }
 
@@ -86,10 +93,14 @@ public partial class ClientNode : Node
                 if (_panelName == "inventory") ClosePanel();
                 else OpenInventory();
                 break;
+            case var a when a.StartsWith("layout_"):
+                if (Game.Alive && !Paused) Game.SelectLayout(a[^1] - '1');
+                break;
             case "console" when OS.IsDebugBuild(): ToggleConsole(); break;
             case "menu":
                 if (_console != null) ToggleConsole();
                 else if (Hud.BigMap) Hud.BigMap = false;
+                else if (_panelName == "controls") OpenMenu();
                 else if (_panel != null) ClosePanel();
                 else OpenMenu();
                 break;
@@ -147,6 +158,7 @@ public partial class ClientNode : Node
         _panel?.QueueFree();
         _panel = null;
         _panelName = "";
+        ShowCursor(false);
     }
 
     VBoxContainer Open(string name, float width)
@@ -163,21 +175,31 @@ public partial class ClientNode : Node
     void OpenMenu()
     {
         VBoxContainer c = Open("menu", 150);
+        ShowCursor(true);
         c.AddChild(Ui.Label("PAUSED (THE WORLD IS NOT)", Ui.Gold));
         c.AddChild(Ui.Button("RESUME", ClosePanel));
+        c.AddChild(Ui.Button("CONTROLS", OpenControls));
         c.AddChild(Ui.Button("LEAVE", () => Leave("")));
-        foreach (string s in new[] { "A/D MOVE   SPACE JUMP", "S+SPACE DROP DOWN", "MOUSE AIM, L/R CLICK: HANDS", "WHEEL: NEXT WEAPON LAYOUT", "1/2 SWAP LEFT/RIGHT HAND", "E USE   H HEAL   F DETONATE", "SHIFT DASH (ONCE FOUND)", "I INVENTORY   M MAP" })
-            c.AddChild(Ui.Label(s, Ui.Dim));
     }
+
+    void OpenControls()
+    {
+        Open("controls", 0).AddChild(new ControlsPanel(OpenMenu));
+        ShowCursor(true);
+    }
+
+    /// The crosshair stays where the player was aiming while paused, so the menus need the real cursor.
+    static void ShowCursor(bool on) => Input.MouseMode = on ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Hidden;
 
     void OpenInventory()
     {
         _panel?.QueueFree();
         _panel = new InventoryPanel(Game);
         _panelName = "inventory";
+        ShowCursor(false);
         _ui.AddChild(_panel);
         Input_.Clear();
     }
 
-    public override void _ExitTree() => _net?.Close();
+    public override void _ExitTree() => Game?.Close();
 }

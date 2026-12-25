@@ -1,35 +1,10 @@
-//! C ABI for whole rooms and for the tables behind them. Players are named by the id they entered with.
+//! C ABI for the tests that compare these rules with the C# ones. Players are named by the id they entered with.
 const std = @import("std");
 const sim = @import("sim");
 const Room = sim.Room;
 const Vec2 = sim.Vec2;
 
 const gpa = std.heap.smp_allocator;
-
-export fn bh_sin(x: f32) f32 {
-    return sim.math.sin(x);
-}
-
-export fn bh_cos(x: f32) f32 {
-    return sim.math.cos(x);
-}
-
-export fn bh_atan2(y: f32, x: f32) f32 {
-    return sim.math.atan2(y, x);
-}
-
-/// Copies one row if there is such a row, and returns how many rows there are.
-export fn bh_weapon(i: u32, out: ?*sim.defs.WeaponInfo) u32 {
-    const n = sim.defs.count(sim.defs.WeaponType);
-    if (i < n) out.?.* = @as(sim.defs.WeaponType, @fromBackingInt(@intCast(i))).info();
-    return n;
-}
-
-export fn bh_species(i: u32, out: ?*sim.defs.SpeciesInfo) u32 {
-    const n = sim.defs.count(sim.defs.Species);
-    if (i < n) out.?.* = @as(sim.defs.Species, @fromBackingInt(@intCast(i))).info().*;
-    return n;
-}
 
 /// Returns null if there is no memory for it.
 export fn bh_room_create(g: sim.Grid, gates: [*]const sim.Gate, gate_count: u32, spawns: [*]const Room.Spawn, spawn_count: u32, ring: u32, seed: u64) ?*Room {
@@ -113,5 +88,68 @@ const Words = struct {
 export fn bh_room_dump(r: *Room, out: [*]u32, capacity: u32) u32 {
     var words: Words = .{ .out = out[0..capacity] };
     sim.dump.room(r, &words);
+    return @intCast(words.len);
+}
+
+export fn bh_world_create(seed: u64) ?*sim.World {
+    const w = gpa.create(sim.World) catch return null;
+    w.* = sim.World.init(gpa, seed) catch {
+        gpa.destroy(w);
+        return null;
+    };
+    return w;
+}
+
+export fn bh_world_destroy(w: *sim.World) void {
+    w.deinit(gpa);
+    gpa.destroy(w);
+}
+
+fn number(v: anytype) u32 {
+    return @bitCast(@as(i32, @intCast(v)));
+}
+
+/// Writes the graph, and returns how many words it takes.
+export fn bh_world_dump(w: *const sim.World, out: [*]u32, capacity: u32) u32 {
+    var words: Words = .{ .out = out[0..capacity] };
+    words.word(w.drafts);
+    for (w.targets) |t| for ([_]sim.World.Pos{ t.portal, t.vault, t.key }) |p| {
+        words.word(number(p.x));
+        words.word(number(p.y));
+    };
+    for (w.rooms) |*n| {
+        for ([_]i32{ n.x, n.y, n.cw, n.ch, n.ring, @backingInt(n.kind), @backingInt(n.theme), @backingInt(n.reward), n.exit_len }) |v| words.word(number(v));
+        for (n.exits()) |e| {
+            for ([_]i32{ @backingInt(e.side), e.cell.x, e.cell.y, e.neighbor, @backingInt(e.gate), @intFromBool(e.secret) }) |v| words.word(number(v));
+        }
+    }
+    return @intCast(words.len);
+}
+
+export fn bh_builder_create() ?*sim.RoomBuilder {
+    return sim.RoomBuilder.create(gpa) catch null;
+}
+
+export fn bh_builder_destroy(b: *sim.RoomBuilder) void {
+    b.destroy(gpa);
+}
+
+/// Builds a room and writes its cells, gates, spawns and hub.
+export fn bh_builder_dump(b: *sim.RoomBuilder, w: *const sim.World, room: u32, out: [*]u32, capacity: u32) u32 {
+    b.build(w, &w.rooms[room]);
+    var words: Words = .{ .out = out[0..capacity] };
+    const o = b.options();
+    for (o.cells) |c| words.word(std.mem.bytesToValue(u32, std.mem.asBytes(&c)));
+    words.word(number(o.gates.len));
+    for (o.gates) |g| {
+        words.word(@backingInt(g.ability));
+        for ([_]f32{ g.x0, g.y0, g.x1, g.y1 }) |v| words.word(@bitCast(v));
+    }
+    words.word(number(o.spawns.len));
+    for (o.spawns) |s| {
+        for ([_]u32{ @backingInt(s.kind), s.sub, @intFromBool(s.elite), @bitCast(s.pos.x), @bitCast(s.pos.y) }) |v| words.word(v);
+    }
+    words.word(@bitCast(b.hub.x));
+    words.word(@bitCast(b.hub.y));
     return @intCast(words.len);
 }

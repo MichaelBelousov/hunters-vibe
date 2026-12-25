@@ -30,12 +30,11 @@ case "$cmd" in
     ls -lh export/*.zip ;;
   smoke) exec tools/smoke "$@" ;;
   test)
-    (cd sim && zig build test)
-    (cd server && zig build test)
-    build
-    if [ $# -gt 0 ]; then suite one "$1"; exit; fi
+    if [ $# -gt 0 ]; then build && suite one "$1"; exit; fi
     pids=()
-    for s in WorldTest SimTest SimLibTest RoomParityTest NetTest EngineTest; do suite "$s" "FullyQualifiedName~$s" & pids+=($!); done
+    for d in sim server; do (cd "$d" && zig build test -Doptimize=safe --summary failures) & pids+=($!); done
+    build
+    for f in tests/*/*Test.cs; do s="$(basename "$f" .cs)"; suite "$s" "FullyQualifiedName~.$s." & pids+=($!); done
     code=0
     for p in "${pids[@]}"; do wait "$p" || code=1; done
     exit $code ;;

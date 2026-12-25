@@ -4,91 +4,99 @@ using System.Text;
 
 namespace Bounty.Core.Net;
 
-public sealed class PacketWriter
+/// Layouts and numbers here must match server/src/protocol.zig.
+public static class Wire
 {
-    byte[] _b = new byte[512];
-    int _n;
+    public const int Version = 13;
+    public const int DefaultPort = 27015;
+    public const int MaxPacket = 1200;
+    public const int HelloSize = 48;
+    public const int MaxName = 12;
+    public const int MaxCommands = 8;
+    public const int CommandSize = 6;
+    /// Inputs sent again with each new one, so that losing a packet or two costs nothing.
+    public const int InputRedundancy = 4;
 
-    Span<byte> Take(int n)
-    {
-        if (_n + n > _b.Length) Array.Resize(ref _b, Math.Max(_b.Length * 2, _n + n));
-        var s = _b.AsSpan(_n, n);
-        _n += n;
-        return s;
-    }
-
-    public PacketWriter(Op op) => U8((byte)op);
-    public PacketWriter(Ask op) => U8((byte)op);
-    public PacketWriter U8(int v) { Take(1)[0] = (byte)v; return this; }
-    public PacketWriter Bool(bool v) => U8(v ? 1 : 0);
-    public PacketWriter U16(int v) { BinaryPrimitives.WriteUInt16LittleEndian(Take(2), (ushort)v); return this; }
-    public PacketWriter I16(int v) { BinaryPrimitives.WriteInt16LittleEndian(Take(2), (short)Math.Clamp(v, short.MinValue, short.MaxValue)); return this; }
-    public PacketWriter I32(int v) { BinaryPrimitives.WriteInt32LittleEndian(Take(4), v); return this; }
-    public PacketWriter U32(uint v) { BinaryPrimitives.WriteUInt32LittleEndian(Take(4), v); return this; }
-    public PacketWriter F32(float v) { BinaryPrimitives.WriteSingleLittleEndian(Take(4), v); return this; }
-    public PacketWriter V2(Vector2 v) => F32(v.X).F32(v.Y);
-    public PacketWriter Fix(Vector2 v) => I16((int)MathF.Round(v.X * 16)).I16((int)MathF.Round(v.Y * 16));
-
-    public PacketWriter Str(string s)
-    {
-        int n = Encoding.UTF8.GetByteCount(s);
-        U16(n);
-        Encoding.UTF8.GetBytes(s, Take(n));
-        return this;
-    }
-
-    public byte[] Done() => _b.AsSpan(0, _n).ToArray();
+    public enum Ask : byte { Hello, Input, Command, Leave }
+    public enum Tell : byte { Challenge, Welcome, Refused, State, Stream }
+    public enum Message : byte { NewRun, Room, Tiles, Bag, Map, Marker, Roster, Text, Notice, Claimed, Died, Victory }
+    public enum Command : byte { Move, Use, SelectLayout, ScrollLayout, Craft, Discard, Conjure }
 }
 
-/// Throws PacketException on truncated input so a malformed packet can be dropped as a unit.
-public sealed class PacketReader
+/// Datagrams to and from one server. Any of them may be lost, repeated or late.
+public interface ILink
 {
-    readonly byte[] _b;
-    int _p;
+    void Send(ReadOnlySpan<byte> data);
+    /// Returns false once nothing is waiting. The data is valid until the next call.
+    bool TryReceive(out ArraySegment<byte> data);
+    void Close();
+}
 
-    public PacketReader(byte[] b) => _b = b;
-    public int Left => _b.Length - _p;
+/// Writes little endian fields into a buffer the caller made large enough.
+public ref struct WireWriter
+{
+    readonly Span<byte> _b;
+    int _n;
+
+    public WireWriter(Span<byte> buffer) => _b = buffer;
+    public readonly ReadOnlySpan<byte> Written => _b[.._n];
+
+    public void U8(int v) => _b[_n++] = (byte)v;
+
+    public void U16(int v)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(_b[_n..], (ushort)v);
+        _n += 2;
+    }
+
+    public void U32(uint v)
+    {
+        BinaryPrimitives.WriteUInt32LittleEndian(_b[_n..], v);
+        _n += 4;
+    }
+
+    public void U64(ulong v)
+    {
+        BinaryPrimitives.WriteUInt64LittleEndian(_b[_n..], v);
+        _n += 8;
+    }
+
+    public void Text(string s)
+    {
+        U8(s.Length);
+        _n += Encoding.ASCII.GetBytes(s, _b[_n..]);
+    }
+}
+
+public sealed class WireException : Exception { }
+
+/// Throws WireException on truncated input, so a malformed packet can be dropped as a unit.
+public ref struct WireReader
+{
+    ReadOnlySpan<byte> _b;
+
+    public WireReader(ReadOnlySpan<byte> data) => _b = data;
+
+    public ReadOnlySpan<byte> Rest => _b;
 
     ReadOnlySpan<byte> Take(int n)
     {
-        if (n < 0 || n > Left) throw new PacketException();
-        var s = _b.AsSpan(_p, n);
-        _p += n;
+        if (n > _b.Length) throw new WireException();
+        ReadOnlySpan<byte> s = _b[..n];
+        _b = _b[n..];
         return s;
     }
 
     public byte U8() => Take(1)[0];
+    public sbyte I8() => (sbyte)U8();
     public bool Bool() => U8() != 0;
     public ushort U16() => BinaryPrimitives.ReadUInt16LittleEndian(Take(2));
     public short I16() => BinaryPrimitives.ReadInt16LittleEndian(Take(2));
-    public int I32() => BinaryPrimitives.ReadInt32LittleEndian(Take(4));
     public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian(Take(4));
+    public ulong U64() => BinaryPrimitives.ReadUInt64LittleEndian(Take(8));
     public float F32() => BinaryPrimitives.ReadSingleLittleEndian(Take(4));
+    public float Fraction() => U8() / 255f;
     public Vector2 V2() => new(F32(), F32());
-    public Vector2 Fix() => new(I16() / 16f, I16() / 16f);
-    public string Str() => Encoding.UTF8.GetString(Take(U16()));
-}
-
-public sealed class PacketException : Exception { }
-
-public enum Op : byte { Welcome, Refused, Room, Tiles, Snap, Inventory, Map, Marker, Roster, Toast, Victory, Died, NewRun }
-public enum Ask : byte { Hello, Input, Move, Craft, Discard, Use, Layout, Scroll, Spawn }
-
-public enum NetEventKind { Connected, Disconnected, Data }
-public readonly record struct NetEvent(NetEventKind Kind, int Peer, byte[] Data);
-
-public interface ITransport
-{
-    void Poll();
-    bool TryNext(out NetEvent e);
-    void Send(int peer, byte[] data, bool reliable);
-    void Close();
-}
-
-public static class Protocol
-{
-    public const int Version = 11;
-    public const int DefaultPort = 27015;
-    public const int ServerPeer = 1;
-    public const int InputRedundancy = 4;
+    public Vector2 Spot() => new(I16() / 16f, I16() / 16f);
+    public string Text() => Encoding.ASCII.GetString(Take(U8()));
 }

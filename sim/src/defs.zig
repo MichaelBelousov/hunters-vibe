@@ -134,6 +134,13 @@ pub const loot = struct {
         return if (rng.chance(0.5) and t.twin() != .none) t.twin() else t;
     }
 
+    const first = [_]WeaponType{ .shotgun, .saber, .machine_gun, .ricochet, .flame_thrower };
+
+    /// Lies where a run begins.
+    pub fn starter(rng: *Rng) WeaponType {
+        return size(rng, rng.pick(WeaponType, &first));
+    }
+
     pub fn roll(rng: *Rng, ring: u32) WeaponType {
         const list: []const WeaponType = if (rng.chance(0.35 + 0.2 * @as(f32, @floatFromInt(ring)))) &late else &early;
         return size(rng, rng.pick(WeaponType, list));
@@ -155,6 +162,17 @@ pub const Species = enum(u8) {
 
     pub fn info(s: Species) *const SpeciesInfo {
         return &species[@backingInt(s)];
+    }
+
+    /// Fewest and most that live together.
+    pub fn pack(s: Species) [2]i32 {
+        return switch (s) {
+            .skitter, .phage => .{ 2, 4 },
+            .bulwark, .stalker => .{ 1, 1 },
+            .volt_jelly, .emberback, .rimewing => .{ 1, 3 },
+            .burrower, .sentry, .eel => .{ 1, 2 },
+            .mosshorn => .{ 3, 5 },
+        };
     }
 };
 

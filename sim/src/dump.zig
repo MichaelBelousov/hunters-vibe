@@ -91,7 +91,7 @@ fn Dump(comptime Sink: type) type {
             const m = &p.move;
             s.put(.{ m.pos, m.vel, m.dash_dir, m.coyote, m.buffer, m.dash_time, m.dash_cool, m.drop_time });
             s.put(.{ m.face, m.wall, m.kicked, m.air_jumps, m.ground, m.climb, @as(u16, @bitCast(m.prev)) });
-            s.put(.{ p.abilities, p.kills, p.scoped, p.breath, p.fire_anim });
+            s.put(.{ p.abilities, p.kills, p.scoped, p.breath, p.unhurt, p.fire_anim });
             s.source(p.last_hit_by);
             for (p.modules) |n| s.put(.{n});
             s.put(.{p.bag.len});
@@ -102,9 +102,6 @@ fn Dump(comptime Sink: type) type {
                 s.put(.{ w.level, w.mag, w.condition, w.reload, w.cooldown, w.heat, w.hold, w.spin, w.focus, w.focus_id, w.overheated, w.held });
             }
             s.put(.{p.bag.layout});
-            for (0..Bag.layouts) |l| for ([2]u1{ 0, 1 }) |h| {
-                s.put(.{if (p.bag.byUid(p.bag.inLayout(@intCast(l), h))) |i| i.id else 0});
-            };
         }
     };
 }

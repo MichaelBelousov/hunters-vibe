@@ -132,7 +132,7 @@ fn tickFloor(r: *Room, e: *Ent) void {
         if ((i + b.step) % 2 != 0) continue;
         const x = 8 * tile + math.float(i) * 8 * tile;
         r.emit(if (live) .arc else .warn, .init(x, floor - 2), .init(x + 8 * tile, floor - 2), 1);
-        if (live and r.rng.chance(0.2)) combat.electrify(r, .init(x + 32, floor - 4), 4, e.ref());
+        if (live and r.rng.chance(0.2)) combat.electrify(r, .init(x + 32, floor - 4), 4, e.ref(), 0.5);
     };
     if (!live) return;
     for (r.ents()) |*p| {

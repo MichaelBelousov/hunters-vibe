@@ -426,8 +426,6 @@ public sealed partial class RoomSim
         p.Scoped = false;
         p.FireAnim = MathF.Max(0, p.FireAnim - Dt);
         Btn pressed = input.Buttons & ~prev;
-        if ((pressed & Btn.SwapL) != 0) Cycle(p, 0);
-        if ((pressed & Btn.SwapR) != 0) Cycle(p, 1);
         if ((pressed & Btn.Heal) != 0) UseItem(p, p.Bag.Items.Find(i => i.Kind == PickupKind.Medkit));
         if ((pressed & Btn.Detonate) != 0) DetonateAll(p);
 
@@ -454,13 +452,6 @@ public sealed partial class RoomSim
         w.Heat = MathF.Max(0, w.Heat - Dt * 0.4f);
         if (w.Heat <= 0) w.Overheated = false;
         w.Spin = MathF.Max(0, w.Spin - Dt * 0.8f);
-    }
-
-    void Cycle(PlayerEnt p, int hand)
-    {
-        if (!p.Bag.Cycle(hand)) return;
-        p.Refresh();
-        _host.InventoryChanged(p);
     }
 
     public void DetonateAll(PlayerEnt p)

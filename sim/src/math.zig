@@ -56,6 +56,12 @@ pub fn float(v: anytype) f32 {
     return @floatFromInt(v);
 }
 
+/// The nearest whole number, and the even one when two are equally near.
+pub fn round(v: f32) i32 {
+    const up = @round(v);
+    return int(if (@abs(v - @trunc(v)) == 0.5) 2 * @round(v / 2) else up);
+}
+
 /// Truncates toward zero, saturating.
 pub fn int(v: f32) i32 {
     return std.math.lossyCast(i32, v);
@@ -74,6 +80,12 @@ test "matches the standard library to float precision" {
     for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -1e30 }) |x| {
         try std.testing.expectEqual(0, sin(x));
         try std.testing.expectEqual(1, cos(x));
+    }
+}
+
+test "halves round to even" {
+    for ([_]f32{ 0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 2.4, 2.6, -7 }, [_]i32{ 0, 2, 2, 0, -2, -2, 2, 3, -7 }) |v, want| {
+        try std.testing.expectEqual(want, round(v));
     }
 }
 

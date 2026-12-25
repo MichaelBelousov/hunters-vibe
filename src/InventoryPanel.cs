@@ -41,18 +41,22 @@ public partial class InventoryPanel : Control
         }
     }
 
-    public static Vector2 Origin(Zone z) => z switch { Zone.Body => new Vector2(28, 36), Zone.Hands => new Vector2(64, 220), _ => new Vector2(158, 36) };
-    static Rect2 Tab(int i) => new(47 + i * 18, 203, 16, 13);
-    static Rect2 Area(Zone z) => new(Origin(z), new Vector2(Inventory.Size(z).W, Inventory.Size(z).H) * Cell);
+    public static Vector2 Origin(Zone z) => z switch { Zone.Body => new Vector2(28, 36), Zone.Hands => new Vector2(40, 222), _ => new Vector2(158, 36) };
+    /// Loadouts are set apart, with the number that selects each in between.
+    const int Gap = 14;
+    public static Vector2 CellAt(Zone z, int x, int y) => Origin(z) + new Vector2(x * Cell + (z == Zone.Hands ? x / 2 * Gap : 0), y * Cell);
+    static Rect2 Tab(int i) => new(CellAt(Zone.Hands, i * 2, 0) - new Vector2(12, 0), new Vector2(12, Cell));
+    static Rect2 Area(Zone z) => new(Origin(z), CellAt(z, Inventory.Size(z).W - 1, Inventory.Size(z).H - 1) + new Vector2(Cell, Cell) - Origin(z));
     Item? Held => _held < 0 ? null : _c.Bag.Find(_held);
 
     Item? Under(Vector2 at)
     {
         foreach (Zone z in Enum.GetValues<Zone>())
         {
-            if (!Area(z).HasPoint(at)) continue;
-            Vector2 c = (at - Origin(z)) / Cell;
-            return _c.Bag.At(z, (int)c.X, (int)c.Y);
+            var (w, h) = Inventory.Size(z);
+            for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+                if (new Rect2(CellAt(z, x, y), new Vector2(Cell, Cell)).HasPoint(at)) return _c.Bag.At(z, x, y);
         }
         return null;
     }
@@ -64,7 +68,10 @@ public partial class InventoryPanel : Control
         foreach (Zone z in Enum.GetValues<Zone>())
         {
             if (!Area(z).Grow(Cell / 2f).HasPoint(_mouse)) continue;
-            Vector2 c = ((_mouse - Origin(z)) / Cell - new Vector2(w, h) / 2).Round();
+            Vector2 corner = _mouse - new Vector2(w, h) * Cell / 2;
+            if (z == Zone.Hands)
+                return (z, Enumerable.Range(0, Inventory.Size(z).W).Where(x => w == 1 || x % 2 == 0).MinBy(x => MathF.Abs(CellAt(z, x, 0).X - corner.X)), 0);
+            Vector2 c = ((corner - Origin(z)) / Cell).Round();
             return (z, (int)c.X, (int)c.Y);
         }
         return null;
@@ -122,7 +129,7 @@ public partial class InventoryPanel : Control
         if (_version != _c.BagVersion)
         {
             _version = _c.BagVersion;
-            for (int i = 0; i < _craft.Count; i++) _craft[i].Disabled = !RoomSim.CanCraft(_c.Bag, Recipe.All[i]);
+            for (int i = 0; i < _craft.Count; i++) _craft[i].Disabled = !Interact.CanCraft(_c.Bag, Recipe.All[i]);
         }
         QueueRedraw();
     }
@@ -141,12 +148,13 @@ public partial class InventoryPanel : Control
         for (int x = 0; x < w; x++)
         {
             if (!Inventory.Has(z, x, y)) continue;
-            var r = new Rect2(Origin(z) + new Vector2(x, y) * Cell, new Vector2(Cell, Cell));
-            if (pass == 0) DrawRect(r.Grow(3), new Color(0.2f, 0.24f, 0.34f));
+            var r = new Rect2(CellAt(z, x, y), new Vector2(Cell, Cell));
+            if (pass == 0) DrawRect(r.Grow(z == Zone.Hands ? 1 : 3), z == Zone.Hands && x / 2 == _c.Bag.Layout ? Ui.Gold : new Color(0.2f, 0.24f, 0.34f));
             else
             {
                 DrawRect(r, new Color(0.07f, 0.08f, 0.13f));
                 DrawRect(r.Grow(-0.5f), new Color(0.16f, 0.19f, 0.28f), false, 1);
+                if (z == Zone.Hands) this.Text(r.Position + new Vector2(Cell / 2, 13), x % 2 == 0 ? "L" : "R", new Color(Ui.Dim, 0.45f), HorizontalAlignment.Center);
             }
         }
     }
@@ -182,12 +190,9 @@ public partial class InventoryPanel : Control
         for (int i = 0; i < Inventory.Layouts; i++)
         {
             bool on = i == _c.Bag.Layout;
-            DrawRect(Tab(i), on ? new Color(0.34f, 0.28f, 0.12f) : new Color(0.1f, 0.12f, 0.19f));
-            DrawRect(Tab(i), on ? Ui.Gold : new Color(0.28f, 0.32f, 0.44f), false);
-            this.Text(Tab(i).Position + new Vector2(8, 10), $"{i + 1}", on ? Ui.Gold : _c.Bag.IsEmpty(i) ? Ui.Dim : Ui.Ink, HorizontalAlignment.Center);
+            this.Text(Tab(i).Position + new Vector2(6, 13), $"{i + 1}", on ? Ui.Gold : _c.Bag.IsEmpty(i) ? Ui.Dim : Ui.Ink, HorizontalAlignment.Center);
         }
-        this.Text(Origin(Zone.Hands) + new Vector2(-6, 13), "L", Ui.Dim, HorizontalAlignment.Right);
-        this.Text(Origin(Zone.Hands) + new Vector2(Cell * 2 + 6, 13), "R", Ui.Dim);
+        this.Text(new Vector2(22, 216), "LOADOUTS", Ui.Gold);
         this.Text(new Vector2(158, 27), "PACK", Ui.Gold);
         this.Text(new Vector2(320, 27), "FABRICATE", Ui.Gold);
         for (int i = 0; i < Recipe.All.Length; i++)
@@ -204,12 +209,12 @@ public partial class InventoryPanel : Control
 
         foreach (Zone z in Enum.GetValues<Zone>()) Grid(z);
         Item? held = Held;
-        foreach (Item i in _c.Bag.Items) DrawItem(i, Origin(i.Zone) + new Vector2(i.X, i.Y) * Cell, i.Rot, i == held ? 0.3f : 1);
+        foreach (Item i in _c.Bag.Items) DrawItem(i, CellAt(i.Zone, i.X, i.Y), i.Rot, i == held ? 0.3f : 1);
 
         Item? about = held ?? Under(_mouse);
         if (about != null) Describe(about);
         else DescribeLayouts();
-        this.Text(new Vector2(22, 252), "DRAG: MOVE   R: ROTATE   RMB: USE OR EQUIP   DRAG OUT: DROP   WHEEL: LAYOUT", Ui.Dim);
+        this.Text(new Vector2(22, 253), "DRAG: MOVE   R: ROTATE   RMB: USE OR EQUIP   DRAG OUT: DROP   WHEEL: LOADOUT", Ui.Dim);
         if (held != null)
         {
             if (Target(held) is { } t)
@@ -217,7 +222,7 @@ public partial class InventoryPanel : Control
                 bool ok = t.X >= 0 && t.Y >= 0 && _c.Bag.WouldMove(held, t.Zone, t.X, t.Y, _rot);
                 foreach (var (x, y) in held.Cells(_rot))
                     if (Inventory.Has(t.Zone, t.X + x, t.Y + y))
-                        DrawRect(new Rect2(Origin(t.Zone) + new Vector2(t.X + x, t.Y + y) * Cell, new Vector2(Cell, Cell)), ok ? new Color(0.35f, 0.9f, 0.5f, 0.4f) : new Color(1, 0.3f, 0.25f, 0.4f));
+                        DrawRect(new Rect2(CellAt(t.Zone, t.X + x, t.Y + y), new Vector2(Cell, Cell)), ok ? new Color(0.35f, 0.9f, 0.5f, 0.4f) : new Color(1, 0.3f, 0.25f, 0.4f));
             }
             var (w, h) = held.Size(_rot);
             DrawItem(held, (_mouse - new Vector2(w, h) * Cell / 2).Round(), _rot, 0.8f);
@@ -227,27 +232,14 @@ public partial class InventoryPanel : Control
 
     void DescribeLayouts()
     {
-        this.Text(new Vector2(158, 180), "WEAPON LAYOUTS", Ui.Gold);
-        for (int i = 0; i < Inventory.Layouts; i++)
-        {
-            Item? l = _c.Bag.InLayout(i, 0), r = _c.Bag.InLayout(i, 1);
-            var row = new Vector2(158, 184 + i * 15);
-            this.Text(row + new Vector2(0, 11), $"{i + 1}", i == _c.Bag.Layout ? Ui.Gold : Ui.Dim);
-            if (l == null && r == null) this.Text(row + new Vector2(12, 11), "EMPTY", Ui.Dim);
-            float x = 170;
-            foreach (Item w in new[] { l, r == l ? null : r }.OfType<Item>())
-            {
-                string name = w.Weapon!.Info.Name;
-                this.Text(new Vector2(x, row.Y + 11), w.Weapon.Big || name.Length <= 12 ? name : name.Split(' ')[0], Ui.Ink);
-                x += 76;
-            }
-        }
+        string[] lines = { "CLICK A LOADOUT'S NUMBER TO", "HOLD IT. NEW WEAPONS FILL", "THEM IN ORDER. DRAG TO PAIR", "ONE-HANDED ONES." };
+        for (int i = 0; i < lines.Length; i++) this.Text(new Vector2(158, 176 + i * 11), lines[i], Ui.Dim);
     }
 
     void Describe(Item i)
     {
         const int width = 26;
-        var at = new Vector2(158, 180);
+        var at = new Vector2(158, 176);
         this.Text(at, ItemInfo.Name(i.Kind, i.Sub) + (i.Level > 1 ? $" +{i.Level - 1}" : ""), Ui.Gold);
         string line = "";
         foreach (string word in (ItemInfo.Hint(i.Kind, i.Sub) + (ItemInfo.IsBound(i.Kind, i.Sub) ? ". bound to you" : "")).ToUpperInvariant().Split(' ').Append(null!))
@@ -262,6 +254,6 @@ public partial class InventoryPanel : Control
             line = word ?? "";
         }
         if (i.Weapon is not { Info.Life: > 0 } worn) return;
-        this.Text(at + new Vector2(0, 11), $"CONDITION {MathF.Ceiling(worn.Condition * 100)}%", Ui.WearColor(worn.Condition));
+        this.Text(new Vector2(302, 176), $"{MathF.Ceiling(worn.Condition * 100)}%", Ui.WearColor(worn.Condition), HorizontalAlignment.Right);
     }
 }

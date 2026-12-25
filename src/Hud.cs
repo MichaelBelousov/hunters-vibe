@@ -68,9 +68,7 @@ public partial class Hud : Control
             DrawRect(new Rect2(at, new Vector2(8, 8)), new Color(col, have ? 1 : 0.35f), false);
         }
         bool two = _c.LeftWeapon != WeaponType.None && WeaponInfo.Of(_c.LeftWeapon).Hands == 2;
-        if (Enumerable.Range(0, Inventory.Layouts).Count(i => !_c.Bag.IsEmpty(i)) > 1)
-            for (int i = 0; i < Inventory.Layouts; i++)
-                this.Text(new Vector2(12 + i * 10, 238), $"{i + 1}", i == _c.Bag.Layout ? Ui.Gold : _c.Bag.IsEmpty(i) ? new Color(Ui.Dim, 0.35f) : Ui.Dim);
+        for (int i = 0; i < Inventory.Layouts; i++) Loadout(new Vector2(244 + i * 46, 246), i);
         Hand(new Vector2(8, 242), _c.LeftWeapon, _c.LeftHand, _c.Bag.Hand(0), two ? "L+R" : "L");
         if (!two) Hand(new Vector2(118, 242), _c.RightWeapon, _c.RightHand, _c.Bag.Hand(1), "R");
         float kx = 44;
@@ -82,7 +80,7 @@ public partial class Hud : Control
         }
         int kits = _c.Bag.Count(PickupKind.Medkit, 0);
         DrawTexture(SpriteBank.Pickup(PickupKind.Medkit, 0).Tex, new Vector2(4, 34), new Color(1, 1, 1, kits > 0 ? 1 : 0.35f));
-        this.Text(new Vector2(22, 46), kits > 0 ? $"{kits} [H]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
+        this.Text(new Vector2(22, 46), kits > 0 ? $"{kits} [{Controls.Hint("heal")}]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
 
         if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), false);
         this.Text(new Vector2(472, 70), $"RING {Math.Min(_c.Room.Ring + 1, 4)}/4", Ui.Dim, HorizontalAlignment.Right);
@@ -137,6 +135,25 @@ public partial class Hud : Control
         if (held != null && info.Life > 0) Ui.Wear(this, bar + new Vector2(0, 5), 96, held.Condition);
     }
 
+    void Loadout(Vector2 at, int layout)
+    {
+        const int cell = Models.GearCell;
+        bool on = layout == _c.Bag.Layout, empty = _c.Bag.IsEmpty(layout);
+        string key = Controls.Hint($"layout_{layout + 1}");
+        this.Text(at + new Vector2(-2, 13), key.Length == 1 ? key : $"{layout + 1}", on ? Ui.Gold : empty ? new Color(Ui.Dim, 0.5f) : Ui.Dim, HorizontalAlignment.Right);
+        var box = new Rect2(at, new Vector2(cell * 2, cell));
+        DrawRect(box, on ? new Color(0.24f, 0.2f, 0.1f, 0.85f) : new Color(0.03f, 0.03f, 0.06f, 0.75f));
+        for (int h = 0; h < 2; h++)
+        {
+            if (_c.Bag.InLayout(layout, h) is not { Weapon: { } w } i || (h == 1 && w.Big)) continue;
+            Pic pic = SpriteBank.Icon(i.Kind, i.Sub);
+            float wide = w.Big ? cell * 2 : cell;
+            DrawTexture(pic.Tex, (at + new Vector2(h * cell + wide / 2, cell / 2f) - pic.Pivot).Round(), new Color(1, 1, 1, on ? 1 : 0.6f));
+            if (w.Info.Life > 0) Ui.Wear(this, at + new Vector2(2, cell - 3), wide - 4, w.Condition);
+        }
+        DrawRect(box, on ? Ui.Gold : new Color(0.28f, 0.32f, 0.44f, 0.6f), false);
+    }
+
     void Prompt()
     {
         if (!_c.Alive) return;
@@ -145,24 +162,25 @@ public partial class Hud : Control
         var self = _c.Move.Pos;
         foreach (Ghost g in _c.Room!.Ghosts.Values)
         {
-            if (!RoomSim.IsUsable(g.Kind, g.Sub) || WorldView.Owned(_c, g)) continue;
-            float d = RoomSim.UseDistance(g.Kind, g.Pos, self);
+            if (!Interact.IsUsable(g.Kind, g.Sub) || WorldView.Owned(_c, g)) continue;
+            float d = Interact.UseDistance(g.Kind, g.Pos, self);
             if (d < bd) (best, bd) = (g, d);
         }
         string? text = null, sub = null;
+        string use = $"[{Controls.Hint("interact")}]";
         if (best != null)
         {
             text = best.Kind switch
             {
                 EntKind.Portal => (PortalState)best.Sub switch
                 {
-                    PortalState.Open => "[E] ENTER PORTAL",
+                    PortalState.Open => $"{use} ENTER PORTAL",
                     PortalState.Searching => "PORTAL SEARCHING FOR ANOTHER WORLD",
                     _ => "PORTAL HAS NO POWER",
                 },
-                EntKind.Generator => best.Sub == 0 ? "[E] START GENERATOR" : "GENERATOR RUNNING",
-                EntKind.Terminal => "[E] READ SURVEY",
-                _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"[E] {WeaponInfo.Of((WeaponType)best.A).Name}" : $"[E] {AbilityInfo.Name((Ability)best.A)}",
+                EntKind.Generator => best.Sub == 0 ? $"{use} START GENERATOR" : "GENERATOR RUNNING",
+                EntKind.Terminal => $"{use} READ SURVEY",
+                _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"{use} {WeaponInfo.Of((WeaponType)best.A).Name}" : $"{use} {AbilityInfo.Name((Ability)best.A)}",
             };
             if (best.Kind == EntKind.Portal && (PortalState)best.Sub == PortalState.Off) sub = "FIND THE GENERATOR ROOM";
             if (best.Kind == EntKind.Generator && best.Sub == 0) sub = "OPENS THE CORE DOOR AND YOUR PORTALS. HUNTERS CAN COME THROUGH";

@@ -86,6 +86,58 @@ const Arena = struct {
         }
     }
 
+    fn aimed(a: *Arena, uid: u32, buttons: sim.Buttons, aim: f32, ticks: usize) void {
+        for (0..ticks) |_| {
+            a.act(uid, buttons, aim);
+            a.r.tick();
+        }
+    }
+
+    fn give(a: *Arena, uid: u32, kind: Bag.PickupKind, sub: u8, n: i32) void {
+        _ = Room.give(a.get(uid).?, a.player(uid), kind, sub, .{ .count = n });
+    }
+
+    fn item(a: *Arena, uid: u32, kind: Bag.PickupKind, sub: u8) *Bag.Item {
+        return a.player(uid).bag.first(kind, sub).?;
+    }
+
+    fn weapon(a: *Arena, uid: u32, k: Weapon) *Bag.Item {
+        return a.item(uid, .weapon, @backingInt(k));
+    }
+
+    fn held(a: *Arena, uid: u32, side: u1) Weapon {
+        return if (a.player(uid).bag.hand(side)) |i| i.weapon.type else .none;
+    }
+
+    fn warp(a: *Arena, uid: u32, x: f32, y: f32) void {
+        a.get(uid).?.pos = .init(x, y);
+        a.player(uid).move.pos = .init(x, y);
+    }
+
+    /// Hangs in the air, except for grenades and the like that something else sets off.
+    fn put(a: *Arena, owner: u32, kind: sim.entity.ShotKind, x: f32, y: f32) u32 {
+        const e = sim.combat.shoot(&a.r, a.get(owner).?.ref(), kind, .init(x, y), .zero, 50, .blast, .{});
+        e.data.shot.gravity = 0;
+        e.data.shot.life = 90;
+        const uid = e.uid;
+        a.r.flush();
+        return uid;
+    }
+
+    fn tiles(a: *Arena, mat: sim.Mat) usize {
+        var n: usize = 0;
+        for (a.r.field.cells) |c| n += @intFromBool(c.mat == mat);
+        return n;
+    }
+
+    fn pool(a: *Arena, x0: i32, x1: i32, fluid: sim.Fluid) void {
+        var x = x0;
+        while (x <= x1) : (x += 1) {
+            a.r.field.setMat(x, floor, .empty);
+            a.r.field.setFluid(x, floor, fluid, 8);
+        }
+    }
+
     fn wait(a: *Arena, ticks: usize) void {
         for (0..ticks) |_| a.r.tick();
     }
@@ -501,8 +553,10 @@ test "rearranging a bag at random never loses, duplicates or overlaps anything" 
             const item = bag.items()[random.uintLessThan(usize, bag.len)];
             _ = switch (random.uintLessThan(u8, 5)) {
                 0 => bag.toggle(item.uid),
-                1 => bag.cycle(random.int(u1)),
-                2 => bag.select(random.uintLessThan(u8, 5)),
+                1, 2 => {
+                    bag.layout = random.uintLessThan(u8, Bag.layouts);
+                    continue;
+                },
                 else => bag.move(item.uid, .{ .zone = random.enumValue(Bag.Zone), .x = random.uintLessThan(u8, 10), .y = random.uintLessThan(u8, 10), .rot = random.int(u2) }),
             };
             var count: i32 = 0;
@@ -579,10 +633,548 @@ const Hash = struct {
 test "a riot plays out the same in every build" {
     var hash: Hash = .{};
     for (1..6) |seed| try riot(seed, 256, 600, &hash);
-    try testing.expectEqual(83601858966046433, hash.value);
+    try testing.expectEqual(10165121917929694808, hash.value);
 }
 
 test "a room too small for all that goes on drops things instead of failing" {
     var hash: Hash = .{};
     for (1..5) |seed| try riot(seed, 24, 400, &hash);
+}
+
+const right: sim.Buttons = .{ .fire_r = true };
+
+test "each mouse button fires its own hand" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .sidearm, .bombs });
+    a.hold(p, right, null, 2);
+    a.hold(p, .{}, null, 1);
+    try testing.expectEqual(12, a.weapon(p, .sidearm).weapon.mag);
+    try testing.expectEqual(3, a.weapon(p, .bombs).weapon.mag);
+    a.hold(p, .{ .fire_l = true, .fire_r = true }, null, 2);
+    try testing.expectEqual(11, a.weapon(p, .sidearm).weapon.mag);
+}
+
+test "weapons fill the loadouts in order, then the pack" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .sidearm, .shotgun, .saber, .sniper, .smg, .laser, .bombs, .mines, .halberd });
+    const bag = &a.player(p).bag;
+    try testing.expectEqual(0, bag.layout);
+    const want = [Bag.layouts][2]Weapon{ .{ .sidearm, .saber }, .{ .shotgun, .shotgun }, .{ .sniper, .sniper }, .{ .smg, .bombs }, .{ .laser, .laser } };
+    for (want, 0..) |hands, l| for (hands, 0..) |k, side| {
+        try testing.expectEqual(k, bag.inLayout(@intCast(l), @intCast(side)).?.weapon.type);
+    };
+    try testing.expectEqual(.pack, a.weapon(p, .mines).place.zone);
+    try testing.expectEqual(.pack, a.weapon(p, .halberd).place.zone);
+}
+
+test "two handed weapons take both hands of one loadout" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .sidearm, .saber, .sniper });
+    const bag = &a.player(p).bag;
+    const saber = a.weapon(p, .saber).uid;
+    const sniper = a.weapon(p, .sniper).uid;
+    try expect(!bag.move(sniper, .{ .zone = .hands, .x = 1 }));
+    try expect(!bag.move(sniper, .{ .zone = .hands, .x = 9 }));
+    // The pair it lands on moves to where it was, each to the same hand.
+    try expect(bag.move(sniper, .{ .zone = .hands }));
+    try testing.expectEqual(bag.hand(0).?, bag.hand(1).?);
+    try testing.expectEqual(Weapon.sidearm, bag.inLayout(1, 0).?.weapon.type);
+    try testing.expectEqual(saber, bag.inLayout(1, 1).?.uid);
+    // One of a pair cannot trade with it without splitting up, so the large one finds other room.
+    try expect(bag.move(saber, .{ .zone = .hands, .x = 1 }));
+    try testing.expectEqual(saber, bag.hand(1).?.uid);
+    try testing.expectEqual(null, bag.hand(0));
+    try testing.expectEqual(2, bag.byUid(sniper).?.place.x / 2);
+}
+
+test "using a weapon in the pack puts it in the loadout at hand" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .sidearm, .shotgun });
+    const bag = &a.player(p).bag;
+    const shotgun = a.weapon(p, .shotgun).uid;
+    try expect(bag.toggle(shotgun));
+    try testing.expectEqual(.pack, bag.byUid(shotgun).?.place.zone);
+    bag.layout = 3;
+    try expect(bag.toggle(shotgun));
+    try testing.expectEqual(6, bag.byUid(shotgun).?.place.x);
+}
+
+test "every gun has a small and a stronger large version, and only large ones wear out" {
+    for (1..sim.defs.count(Weapon)) |i| {
+        const k: Weapon = @fromBackingInt(@intCast(i));
+        errdefer std.debug.print("{t}\n", .{k});
+        try testing.expectEqual(k.info().hands == 2, k.info().life > 0);
+        switch (k) {
+            .sidearm, .saber, .halberd, .nunchuks => continue,
+            else => {},
+        }
+        try testing.expectEqual(k, k.twin().twin());
+        const small = (if (k.info().hands == 1) k else k.twin()).info();
+        const big = (if (k.info().hands == 1) k.twin() else k).info();
+        try testing.expectEqual(3, small.hands + big.hands);
+        try expect(big.damage >= small.damage);
+        if (small.mag == 0 or big.mag == 1) continue;
+        try expect(big.mag > small.mag and big.reload < small.reload);
+    }
+}
+
+test "scrolling goes through the loadouts that hold anything" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.smg});
+    const e = a.get(p).?;
+    const bag = &a.player(p).bag;
+    a.r.scrollLayout(e, true);
+    try testing.expectEqual(0, bag.layout);
+    a.give(p, .weapon, @backingInt(Weapon.shotgun), 1);
+    try expect(bag.move(a.weapon(p, .shotgun).uid, .{ .zone = .hands, .x = 6 }));
+    a.r.scrollLayout(e, true);
+    try testing.expectEqual(3, bag.layout);
+    try testing.expectEqual(Weapon.shotgun, a.held(p, 1));
+    a.r.scrollLayout(e, true);
+    try testing.expectEqual(0, bag.layout);
+    a.r.scrollLayout(e, false);
+    try testing.expectEqual(3, bag.layout);
+    a.r.run(e, .{ .select_layout = 1 });
+    try testing.expectEqual(Weapon.none, a.held(p, 0));
+}
+
+test "switching away with the trigger held does not fire on coming back" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .bombs, .sidearm });
+    a.hold(p, .{ .fire_l = true }, null, 3);
+    a.r.run(a.get(p).?, .{ .select_layout = 1 });
+    a.wait(5);
+    a.r.run(a.get(p).?, .{ .select_layout = 0 });
+    a.hold(p, .{}, null, 3);
+    try testing.expectEqual(4, a.weapon(p, .bombs).weapon.mag);
+}
+
+test "a broken weapon leaves its owner with the sidearm" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .sidearm, .shotgun });
+    const bag = &a.player(p).bag;
+    bag.layout = 1;
+    a.weapon(p, .shotgun).weapon.condition = 0.0001;
+    a.hold(p, .{ .fire_l = true }, null, 3);
+    try testing.expectEqual(0, bag.layout);
+    try testing.expectEqual(Weapon.sidearm, a.held(p, 0));
+}
+
+test "health comes back slowly, but not right after losing some" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    a.wait(60);
+    a.get(p).?.invuln = 0;
+    _ = a.r.hurt(a.get(p).?, 20, .kinetic, .none, .zero);
+    a.wait(Room.regen_delay * 60 - 5);
+    try testing.expectEqual(80, a.get(p).?.hp);
+    a.wait(605);
+    try testing.expectApproxEqAbs(90, a.get(p).?.hp, 0.2);
+    a.wait(1200);
+    try testing.expectEqual(100, a.get(p).?.hp);
+}
+
+test "nunchuks shock others through metal but not their owner" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    var x: i32 = 5;
+    while (x < 40) : (x += 1) a.r.field.setMat(x, floor, .hull);
+    const p = try a.join(100, &.{.nunchuks});
+    const foe = try a.join(150, &.{.sidearm});
+    a.wait(60);
+    for ([_]u32{ p, foe }) |id| a.get(id).?.invuln = 0;
+    a.aimed(p, .{ .fire_l = true }, 0.6, 30);
+    try testing.expectEqual(100, a.get(p).?.hp);
+    try expect(a.get(foe).?.hp < 100);
+}
+
+test "large gadgets do more" {
+    const cases = [_]struct { Weapon, sim.entity.ShotKind, usize }{ .{ .disc_cannon, .disc, 3 }, .{ .mine_launcher, .mine, 3 }, .{ .ricochet, .disc, 1 }, .{ .mines, .mine, 1 } };
+    for (cases) |c| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{c[0]});
+        a.aimed(p, left, -0.4, 1);
+        try testing.expectEqual(c[2], a.shots(c[1]));
+    }
+    var walls: [2]usize = undefined;
+    for ([_]Weapon{ .wall_gun, .rampart }, &walls) |k, *n| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{k});
+        a.hold(p, left, null, 1);
+        a.hold(p, .{}, null, 60);
+        n.* = a.tiles(.energy);
+    }
+    try expect(walls[1] > walls[0]);
+}
+
+test "a worn weapon can be repaired until it is new, and keeps its wear on the ground" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{ .shotgun, .sidearm });
+    const repair = 1;
+    a.hold(p, left, null, 2);
+    try testing.expectApproxEqAbs(1 - 1 / Weapon.shotgun.info().life, a.weapon(p, .shotgun).weapon.condition, 1e-4);
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.chitin), 3);
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.circuit), 3);
+    a.weapon(p, .shotgun).weapon.condition = 0.1;
+    for ([_]f32{ 0.7, 1 }) |c| {
+        try expect(a.r.craft(a.get(p).?, repair));
+        try testing.expectApproxEqAbs(c, a.weapon(p, .shotgun).weapon.condition, 1e-4);
+    }
+    try expect(!a.r.craft(a.get(p).?, repair));
+
+    a.weapon(p, .shotgun).weapon.condition = 0.3;
+    a.r.putDown(a.get(p).?, a.weapon(p, .shotgun).id);
+    a.r.flush();
+    try testing.expectEqual(null, a.player(p).bag.first(.weapon, @backingInt(Weapon.shotgun)));
+    a.hold(p, .{ .interact = true }, null, 1);
+    try testing.expectApproxEqAbs(0.3, a.weapon(p, .shotgun).weapon.condition, 1e-4);
+}
+
+test "upgrades are paid for and raise the level" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    const recipe = 2;
+    try expect(!a.r.craft(a.get(p).?, recipe));
+    for (sim.defs.recipes[recipe].cost) |c| a.give(p, .ingredient, @backingInt(c.item), c.count);
+    try expect(a.r.craft(a.get(p).?, recipe));
+    try testing.expectEqual(2, a.weapon(p, .sidearm).weapon.level);
+    try testing.expectEqual(1, a.player(p).bag.len);
+}
+
+test "gear only works while worn, but keys always do" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    a.give(p, .module, @backingInt(sim.defs.Module.vital), 1);
+    a.give(p, .ability, @backingInt(sim.Ability.phase_dash), 1);
+    a.give(p, .ability, @backingInt(sim.Ability.red_key), 1);
+    try testing.expectEqual(120, a.get(p).?.max_hp);
+    try expect(a.player(p).has(.phase_dash) and a.player(p).has(.red_key));
+    a.r.useItem(a.get(p).?, a.item(p, .module, @backingInt(sim.defs.Module.vital)).uid);
+    a.r.useItem(a.get(p).?, a.item(p, .ability, @backingInt(sim.Ability.phase_dash)).uid);
+    try testing.expectEqual(100, a.get(p).?.max_hp);
+    try expect(!a.player(p).has(.phase_dash) and a.player(p).has(.red_key));
+}
+
+test "pedestals never run out" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const key = @backingInt(sim.Ability.red_key);
+    _ = a.r.drop(.ability, key, .init(100, ground - 10), .{ .floating = true });
+    a.r.flush();
+    for (0..2) |_| {
+        const p = try a.join(100, &.{.sidearm});
+        for (0..2) |_| {
+            a.hold(p, .{ .interact = true }, null, 1);
+            a.hold(p, .{}, null, 1);
+        }
+        try testing.expectEqual(1, a.player(p).bag.total(.ability, key));
+        try testing.expectEqual(1, a.count(.pickup, null));
+    }
+}
+
+test "medkits are carried until they are needed" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    a.give(p, .medkit, 0, 2);
+    a.hold(p, .{ .heal = true }, null, 1);
+    try testing.expectEqual(2, a.player(p).bag.total(.medkit, 0));
+    a.get(p).?.hp = 30;
+    a.hold(p, .{}, null, 2);
+    a.hold(p, .{ .heal = true }, null, 5);
+    try testing.expectEqual(75, a.get(p).?.hp);
+    try testing.expectEqual(1, a.player(p).bag.total(.medkit, 0));
+}
+
+test "lasers burn hotter over time" {
+    var dealt: [2]f32 = undefined;
+    for ([_]usize{ 20, 60 }, &dealt) |ticks, *d| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.laser});
+        const prey = a.beast(.mosshorn, 160, false);
+        a.get(prey).?.hp = 10_000;
+        a.hold(p, left, prey, ticks);
+        d.* = 10_000 - a.get(prey).?.hp;
+    }
+    try expect(dealt[1] > dealt[0] * 4);
+}
+
+test "fluids settle flat, go quiet, and turn lava to obsidian" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.fill(2, 5, 7, 24, .empty, true);
+    a.wait(3000);
+    var least: i32 = std.math.maxInt(i32);
+    var most: i32 = 0;
+    for (1..w - 1) |x| {
+        var depth: i32 = 0;
+        for (0..floor) |y| depth += a.r.field.at(@intCast(x), @intCast(y)).level;
+        least = @min(least, depth);
+        most = @max(most, depth);
+    }
+    try expect(most > 0 and most - least < 4);
+    a.r.field.settle(a.r.field.changed().len);
+    a.wait(120);
+    try testing.expectEqual(0, a.r.field.changed().len);
+    a.pool(20, 25, .lava);
+    a.wait(120);
+    try expect(a.tiles(.obsidian) > 2);
+}
+
+test "wounds in living walls wait for whoever stands in them" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.r.field.setMat(12, 28, .flesh);
+    const p = try a.join(100, &.{});
+    sim.combat.chipTile(&a.r, 12, 28, 100, .blade);
+    try testing.expectEqual(sim.Mat.empty, a.r.field.at(12, 28).mat);
+    a.get(p).?.invuln = 100;
+    a.wait(1500);
+    try testing.expectEqual(sim.Mat.empty, a.r.field.at(12, 28).mat);
+    a.warp(p, 300, ground - 10);
+    a.wait(120);
+    try testing.expectEqual(sim.Mat.flesh, a.r.field.at(12, 28).mat);
+}
+
+test "bombs wait for the button, bullets or lightning, and dig rock" {
+    for ([_]Weapon{ .none, .sidearm, .shock_pistol }) |other| {
+        errdefer std.debug.print("with {t}\n", .{other});
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.bombs});
+        a.aimed(p, left, -0.3, 3);
+        a.aimed(p, .{}, -0.3, 80);
+        try testing.expectEqual(1, a.shots(.bomb));
+        const rock = a.tiles(.rock);
+        if (other != .none) a.give(p, .weapon, @backingInt(other), 1);
+        const bomb = for (a.r.ents()) |*e| {
+            if (e.shotKind() == .bomb) break e.uid;
+        } else unreachable;
+        a.hold(p, if (other == .none) left else right, bomb, 60);
+        try testing.expectEqual(null, a.get(bomb));
+        try expect(a.tiles(.rock) < rock);
+    }
+}
+
+test "the freeze ray turns water to ice and lava to obsidian" {
+    for ([_]sim.Fluid{ .water, .lava }, [_]sim.Mat{ .ice, .obsidian }) |fluid, mat| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.freeze_ray});
+        a.pool(16, 24, fluid);
+        a.aimed(p, left, 0.25, 50);
+        try expect(a.tiles(mat) > 0);
+    }
+}
+
+test "flame hits frozen bodies harder" {
+    var dealt: [2]f32 = undefined;
+    for ([_]f32{ 0, 3 }, &dealt) |frozen, *d| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.flame_thrower});
+        const prey = a.beast(.mosshorn, 150, false);
+        a.get(prey).?.hp = 1000;
+        a.get(prey).?.max_hp = 1000;
+        a.get(prey).?.frozen = frozen;
+        a.hold(p, left, null, 24);
+        d.* = 1000 - a.get(prey).?.hp;
+    }
+    try expect(dealt[1] > dealt[0] + 5);
+}
+
+test "fire and lightning set off whatever is lying around" {
+    for ([_]Weapon{ .flame_thrower, .lightning }) |k| for ([_]sim.entity.ShotKind{ .mine, .grenade }) |ordnance| {
+        errdefer std.debug.print("{t} on {t}\n", .{ k, ordnance });
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{k});
+        const s = a.put(p, ordnance, 160, ground - 10);
+        a.r.fx.len = 0;
+        a.hold(p, left, s, if (k == .lightning) 3 else 40);
+        try testing.expectEqual(null, a.get(s));
+        if (k == .lightning) try expect(a.sawCombo(.overcharge));
+    };
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{});
+    const s = a.put(p, .grenade, 300, ground - 4);
+    sim.combat.spreadFire(&a.r, .init(300, ground - 4), 20, 200);
+    a.wait(10);
+    try testing.expectEqual(null, a.get(s));
+}
+
+test "energy walls block sight, conduct, and throw discs back harder" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.wall_gun});
+    a.hold(p, left, null, 2);
+    a.hold(p, .{}, null, 60);
+    const at: f32 = for (a.r.field.cells, 0..) |c, i| {
+        if (c.mat == .energy) break @floatFromInt(i % w * 8);
+    } else unreachable;
+    const y = a.get(p).?.pos.y;
+    try expect(!sim.combat.sees(&a.r, .init(100, y), .init(at + 60, y)));
+    const disc = sim.combat.shoot(&a.r, a.get(p).?.ref(), .disc, .init(100, y), .init(330, 0), 10, .kinetic, .{}).uid;
+    a.r.flush();
+    for (0..60) |_| {
+        a.wait(1);
+        if (a.get(disc).?.data.shot.bounces > 0) break;
+    }
+    try testing.expectEqual(15, a.get(disc).?.data.shot.damage);
+    const prey = a.beast(.mosshorn, at + 18, false);
+    const before = a.get(prey).?.hp;
+    sim.combat.electrify(&a.r, .init(at + 4, y), 10, a.get(p).?.ref(), 0.5);
+    try expect(a.get(prey).?.hp < before);
+}
+
+test "seekers prefer whatever burns" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.missiles});
+    const near = a.beast(.skitter, 170, false);
+    const hot = a.beast(.bulwark, 280, false);
+    for ([_]u32{ near, hot }) |b| {
+        a.get(b).?.hp = 1000;
+        a.get(b).?.max_hp = 1000;
+    }
+    a.get(hot).?.burn = 100;
+    a.aimed(p, left, -0.6, 2);
+    a.aimed(p, .{}, -0.6, 100);
+    try expect(a.get(hot).?.hp < 980);
+    try testing.expectEqual(1000, a.get(near).?.hp);
+}
+
+test "neutral animals only fight back, and as a herd" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    const one = a.beast(.mosshorn, 190, true);
+    const two = a.beast(.mosshorn, 230, true);
+    a.hold(p, .{}, null, 120);
+    try testing.expectEqual(100, a.get(p).?.hp);
+    try expect(a.get(one).?.data.creature.target.isNone());
+    _ = a.r.hurt(a.get(one).?, 5, .kinetic, a.get(p).?.ref(), .zero);
+    try testing.expectEqual(p, a.get(two).?.data.creature.target.uid);
+    a.hold(p, .{}, null, 400);
+    try expect(if (a.get(p)) |e| e.hp < 100 else true);
+}
+
+test "hostile animals hunt on sight" {
+    for ([_]sim.defs.Species{ .skitter, .burrower, .rimewing, .stalker, .sentry }) |s| {
+        errdefer std.debug.print("{t}\n", .{s});
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.sidearm});
+        const b = a.beast(s, 200, true);
+        if (s.info().flies) a.get(b).?.pos.y -= 50;
+        a.hold(p, .{}, null, 720);
+        try expect(if (a.get(p)) |e| e.hp < 100 else true);
+    }
+}
+
+test "weaknesses and strengths hold" {
+    const Case = struct { sim.defs.Species, sim.defs.DamageType, bool, f32, f32 };
+    // Species, damage, whether it is wet, and what 100 damage should come to.
+    for ([_]Case{
+        .{ .volt_jelly, .shock, false, 0, 0 },
+        .{ .emberback, .fire, false, 0, 0 },
+        .{ .rimewing, .fire, false, 200, 1000 },
+        .{ .sentry, .shock, true, 300, 1000 },
+    }) |c| {
+        errdefer std.debug.print("{t} {t}\n", .{ c[0], c[1] });
+        var a: Arena = try .init();
+        defer a.deinit();
+        const e = a.get(a.beast(c[0], 200, false)).?;
+        e.stun = 0;
+        e.hp = 1000;
+        e.max_hp = 1000;
+        e.wet = if (c[2]) 1 else 0;
+        const dealt = a.r.hurt(e, 100, c[1], .none, .zero);
+        try expect(dealt >= c[3] and dealt <= c[4]);
+    }
+}
+
+test "dying to another player pays more than dying to nature" {
+    var loot: [2]usize = undefined;
+    for ([_]bool{ false, true }, &loot) |pvp, *n| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.sidearm});
+        const v = try a.join(300, &.{ .sidearm, .shotgun });
+        a.give(v, .ingredient, 0, 3);
+        _ = a.r.hurt(a.get(v).?, 500, .kinetic, if (pvp) a.get(p).?.ref() else .none, .zero);
+        a.r.flush();
+        n.* = a.count(.pickup, null);
+    }
+    try expect(loot[1] > loot[0] + 5);
+}
+
+test "a cliff cannot be climbed by kicking off it" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(14, &.{});
+    var top = ground;
+    for (0..1200) |i| {
+        a.hold(p, .{ .left = true, .jump = i % 8 < 4 }, null, 1);
+        top = @min(top, a.get(p).?.pos.y);
+    }
+    try expect(ground - 10 - top < 72);
+}
+
+test "ladders are climbed, stood on and jumped from" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.fill(14, 18, 29, 18, .hull, false);
+    a.fill(20, 18, 21, floor - 1, .ladder, false);
+    const p = try a.join(163, &.{});
+    const m = &a.player(p).move;
+    a.hold(p, .{ .up = true }, null, 30);
+    try expect(m.climb);
+    try testing.expectEqual(168, m.pos.x);
+    const y = m.pos.y;
+    a.hold(p, .{}, null, 30);
+    try testing.expectEqual(y, m.pos.y);
+    a.hold(p, .{ .up = true }, null, 90);
+    try expect(m.ground and !m.climb);
+    try testing.expectEqual(18 * 8 - 10, m.pos.y);
+    a.hold(p, .{ .down = true }, null, 20);
+    try expect(m.climb);
+    a.hold(p, .{ .jump = true, .right = true }, null, 12);
+    try expect(!m.climb and m.pos.x > 180);
+    a.hold(p, .{}, null, 60);
+    try testing.expectEqual(ground - 10, m.pos.y);
+}
+
+test "gates open for those with the ability, and locked hatches hold their weight" {
+    const cells = Arena.hall();
+    const g: sim.Grid = .{ .cells = &cells, .w = w, .h = h };
+    for ([_]sim.Ability{ .phase_dash, .grav_boots, .thermal_shell, .green_key }) |need| for ([_]bool{ false, true }) |has| {
+        errdefer std.debug.print("{t} {}\n", .{ need, has });
+        const gate: sim.Gate = .{ .ability = need, .x0 = 160, .y0 = 0, .x1 = 176, .y1 = ground };
+        var m: sim.MoveState = .{ .pos = .init(100, ground - 10) };
+        for (0..90) |i| sim.player.step(&m, .{ .buttons = .{ .right = true, .dash = i % 20 < 10 } }, g, &.{gate}, if (has) @as(u32, 1) << @intCast(@backingInt(need)) else 0);
+        try testing.expectEqual(has, m.pos.x > 180);
+        try testing.expectEqual(!has, m.pos.x < 161);
+    };
+    const hatch: sim.Gate = .{ .ability = .red_key, .x0 = 80, .y0 = 160, .x1 = 160, .y1 = 176 };
+    for ([_]u32{ 0, 1 << @backingInt(sim.Ability.red_key) }) |abilities| {
+        var m: sim.MoveState = .{ .pos = .init(120, 60) };
+        for (0..60) |_| sim.player.step(&m, .{}, g, &.{hatch}, abilities);
+        try testing.expectEqual(abilities == 0, m.pos.y == 150);
+    }
 }

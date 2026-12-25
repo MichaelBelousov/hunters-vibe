@@ -4,7 +4,7 @@ using Bounty.Core.World;
 
 namespace Bounty.Core.Net;
 
-public sealed record ServerConfig
+public sealed record LegacyConfig
 {
     public ulong Seed { get; init; } = 1;
     public int MaxPlayers { get; init; } = 16;
@@ -48,7 +48,7 @@ public sealed partial class GameServer : IRoomHost
     const int SnapEvery = 2, MaxQueued = 12;
 
     readonly ITransport _net;
-    readonly ServerConfig _cfg;
+    readonly LegacyConfig _cfg;
     readonly Dictionary<int, Session> _sessions = new();
     readonly Dictionary<int, WorldInstance> _worlds = new();
     readonly List<Action> _after = new();
@@ -57,7 +57,7 @@ public sealed partial class GameServer : IRoomHost
     bool _rosterDirty;
     float _resetIn;
 
-    public GameServer(ITransport net, ServerConfig cfg)
+    public GameServer(ITransport net, LegacyConfig cfg)
     {
         _net = net;
         _cfg = cfg;
@@ -126,7 +126,7 @@ public sealed partial class GameServer : IRoomHost
         {
             case Ask.Input:
                 int n = r.U8();
-                for (int i = 0; i < Math.Min(n, Protocol.InputRedundancy); i++)
+                for (int i = 0; i < Math.Min(n, LegacyProtocol.InputRedundancy); i++)
                 {
                     var f = new InputFrame { Seq = r.U32(), Buttons = (Btn)r.U16(), Aim = r.U16() };
                     if (f.Seq > s.Ack && f.Seq < s.Ack + 600) s.Inputs[f.Seq] = f;
@@ -171,9 +171,9 @@ public sealed partial class GameServer : IRoomHost
         if (_sessions.ContainsKey(peer)) return;
         int version = r.U16();
         string name = r.Str();
-        if (version != Protocol.Version || _sessions.Count >= _cfg.MaxPlayers)
+        if (version != LegacyProtocol.Version || _sessions.Count >= _cfg.MaxPlayers)
         {
-            _net.Send(peer, new PacketWriter(Op.Refused).Str(version != Protocol.Version ? "VERSION MISMATCH" : "SERVER FULL").Done(), true);
+            _net.Send(peer, new PacketWriter(Op.Refused).Str(version != LegacyProtocol.Version ? "VERSION MISMATCH" : "SERVER FULL").Done(), true);
             return;
         }
         int id = Enumerable.Range(1, 255).First(i => _sessions.Values.All(o => o.Id != i));

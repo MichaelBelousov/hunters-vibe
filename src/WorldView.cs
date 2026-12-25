@@ -68,6 +68,8 @@ public partial class WorldView : Node2D
     public WorldView(GameClient c) => _c = c;
     public Vector2 Mouse { get; set; }
     public Vector2 CameraOrigin => _cam;
+    /// Holds the camera still. Entering a new room still moves it there.
+    public bool Frozen { get; set; }
 
     static Vector2 G(V2 v) => new(v.X, v.Y);
 
@@ -222,6 +224,7 @@ public partial class WorldView : Node2D
 
     void MoveCamera(float dt)
     {
+        if (Frozen && !_snapCam) return;
         var size = new Vector2(_room!.Grid.W * T, _room.Grid.H * T);
         Vector2 look = (Mouse - View / 2) * (_c.Scoped ? 1.1f : 0.22f);
         Vector2 goal = (_c.Alive ? SelfPos : _cam + View / 2) + (_c.Alive ? look : Vector2.Zero) - View / 2;

@@ -32,6 +32,9 @@ const max_wounds = 1024;
 const heal_min = 600;
 const heal_max = 960;
 pub const medkit_heal = 45;
+/// Health comes back by itself, per second, once a player has gone this many seconds without losing any.
+pub const regen = 1;
+pub const regen_delay = 5;
 const portal_half: Vec2 = .init(48, 72);
 /// Set in the uid of every player, so they never collide with a room's own numbering.
 const player_bit = 1 << 31;
@@ -148,6 +151,21 @@ pub fn deinit(r: *Room, gpa: std.mem.Allocator) void {
     gpa.free(r.seat_used);
 }
 
+/// Gives back the memory that only a room with players in it needs. Nothing may happen in it until `wake`.
+pub fn rest(r: *Room, gpa: std.mem.Allocator) void {
+    std.debug.assert(r.fresh == 0);
+    gpa.free(r.players);
+    r.players = &.{};
+    const kept = gpa.realloc(r.buf, r.len) catch return;
+    r.buf = kept;
+}
+
+pub fn wake(r: *Room, gpa: std.mem.Allocator, max_ents: u16) !void {
+    if (r.players.len > 0) return;
+    if (r.buf.len <= max_ents) r.buf = try gpa.realloc(r.buf, @as(usize, max_ents) + 1);
+    r.players = try gpa.alloc(Player, r.seat_used.len);
+}
+
 /// Excludes whatever was added since the last flush.
 pub fn ents(r: *Room) []Ent {
     return r.buf[0..r.len];
@@ -244,10 +262,14 @@ fn forget(r: *Room, who: Ref) void {
     };
 }
 
-/// Returns null if every seat is taken.
+pub fn hasSpace(r: *const Room) bool {
+    return std.mem.findScalar(bool, r.seat_used, false) != null and r.len + r.fresh + 1 < r.buf.len;
+}
+
+/// Returns null if there is no space.
 pub fn enter(r: *Room, t: Traveler, at: Vec2) ?*Ent {
-    const seat = std.mem.findScalar(bool, r.seat_used, false) orelse return null;
-    if (r.len + r.fresh + 1 >= r.buf.len) return null;
+    if (!r.hasSpace()) return null;
+    const seat = std.mem.findScalar(bool, r.seat_used, false).?;
     r.seat_used[seat] = true;
     r.players[seat] = t.player;
     r.players[seat].move.pos = at;
@@ -522,6 +544,10 @@ fn environment(r: *Room, e: *Ent) void {
         if (!heatproof) _ = r.hurt(e, 7 * dt, .fire, .none, .zero);
     }
     if (e.is(.emberback) and water) _ = r.hurt(e, 10 * dt, .cold, .none, .zero);
+    if (r.playerOf(e)) |p| {
+        p.unhurt += dt;
+        if (!e.dead and p.unhurt > regen_delay) e.hp = @min(e.max_hp, e.hp + regen * dt);
+    }
 }
 
 /// What a data bank takes from each kind of damage.
@@ -600,6 +626,7 @@ pub fn hurt(r: *Room, e: *Ent, amount: f32, t: defs.DamageType, source: Ref, kno
         r.emit(.number, e.pos.sub(.init(0, e.half.y)), .init(tone, 0), math.int(@ceil(dealt)));
     }
     if (r.playerOf(e)) |p| {
+        if (dealt > 0) p.unhurt = 0;
         p.move.vel = p.move.vel.add(knock);
     } else if (e.kind == .creature and !e.is(.bulwark)) {
         e.vel = e.vel.add(knock.scale(if (e.elite) 0.4 else 1));
@@ -895,8 +922,14 @@ pub fn conjure(r: *Room, e: *Ent, kind: Bag.PickupKind, sub: u8) void {
 
 pub fn selectLayout(r: *Room, e: *Ent, layout: u8) void {
     const p = r.playerOf(e).?;
-    if (!p.bag.select(layout)) r.notify(e, .no_room_for_layout, .weapon, 0, 0);
-    changed(e, p);
+    if (layout >= Bag.layouts) return;
+    if (layout != p.bag.layout) for (p.bag.items()) |*i| {
+        // Or a trigger still held here would count as let go on coming back.
+        i.weapon.held = false;
+        i.weapon.hold = 0;
+    };
+    p.bag.layout = layout;
+    p.bag_changed = true;
 }
 
 pub fn scrollLayout(r: *Room, e: *Ent, forward: bool) void {

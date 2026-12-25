@@ -18,6 +18,8 @@ wear: []f32,
 /// Cells changed not yet settled, each listed once.
 dirty: []u16,
 dirty_len: usize = 0,
+/// Counts changes to materials and fluids.
+revision: u32 = 0,
 is_dirty: []bool,
 /// Living wall worn through since the owner last cleared it.
 cut: [max_cut]u16 = undefined,
@@ -94,6 +96,7 @@ pub fn setMat(f: *Field, x: i32, y: i32, m: Mat) void {
     const c = &f.cells[i];
     if (c.mat == m) return;
     c.mat = m;
+    f.revision +%= 1;
     f.wear[i] = 0;
     if (m.flags().solid) {
         c.fluid = .none;
@@ -111,6 +114,7 @@ pub fn setFluid(f: *Field, x: i32, y: i32, fluid: Fluid, level: i32) void {
     if (c.fluid == kind and c.level == l) return;
     c.fluid = kind;
     c.level = l;
+    f.revision +%= 1;
     f.mark(i);
 }
 

@@ -16,8 +16,10 @@ public partial class Shots : Node
     ServerNode _server = null!;
     ClientNode _client = null!;
 
-    Session S => _server.Game!.Sessions.First();
-    GameServer Game => _server.Game!;
+    /// The only player.
+    const uint Me = 0;
+    LocalServer Game => _server.Game!;
+    LocalServer.PlayerInfo S => Game.Player(Me);
 
     public override async void _Ready()
     {
@@ -80,35 +82,34 @@ public partial class Shots : Node
         await Frames(1);
     }
 
-    void Warp(RoomSim room, V2 at)
+    void Warp(V2 at)
     {
-        PlayerEnt p = S.Ent;
-        p.M.Pos = p.Pos = at;
-        p.M.Vel = V2.Zero;
-        p.Hp = p.MaxHp = 100;
+        Game.Warp(Me, at);
+        Game.SetBody(Me, 100, 1000);
     }
 
-    /// Walks the server's player into a room of the wanted sort by exploring its world breadth first.
-    async Task<bool> GoTo(Func<RoomNode, bool> want)
+    void Give(PickupKind kind, int sub, int count = 1, int level = 1, float condition = 1) => Game.Give(Me, kind, sub, count, level, condition);
+
+    async Task<bool> GoTo(Func<LocalServer.RoomInfo, bool> want)
     {
-        WorldMap map = S.World.Map;
-        for (int i = 0; i < map.Rooms.Count && i < 400; i++)
-        {
-            RoomNode n = map.Rooms[i];
-            if (!want(n)) continue;
-            Game.Place(S, S.World, n.Id, null);
-            await Frames(40);
-            S.Ent.Invuln = 1000;
-            return S.Room?.Node == n;
-        }
-        return false;
+        int id = Game.Rooms(Me).ToList().FindIndex(r => want(r));
+        return id >= 0 && await Enter(id);
     }
 
-    void Arm(params WeaponType[] w)
+    async Task<bool> Enter(int room)
     {
-        S.Ent.Bag.Items.Clear();
-        foreach (WeaponType t in w) S.Ent.Give(PickupKind.Weapon, (int)t);
-        S.InvDirty = true;
+        Game.Place(Me, room);
+        await Frames(40);
+        Game.SetBody(Me, 100, 1000);
+        return S.Room == room;
+    }
+
+    void Arm(params WeaponType[] w) => Arm(1, w);
+
+    void Arm(float condition, params WeaponType[] w)
+    {
+        Game.EmptyBag(Me);
+        foreach (WeaponType t in w) Give(PickupKind.Weapon, (int)t, condition: condition);
     }
 
     void Key(string action, bool down)
@@ -121,48 +122,43 @@ public partial class Shots : Node
 
     void Aim(float x, float y) => GetViewport().PushInput(new InputEventMouseMotion { Position = new Vector2(x, y) }, true);
 
+    /// Next to an exit of the room the player is in.
+    void WarpTo(LocalServer.ExitInfo e, float dx, float dy) =>
+        Warp(new V2(e.X * 8 + (e.Side == Side.Left ? dx : e.Side == Side.Right ? -dx : 0), e.Y * 8 + dy));
+
     async Task CoreDoor(string name)
     {
-        WorldMap map = S.World.Map;
-        RoomNode core = map.Rooms.First(r => r.Kind == RoomKind.Core);
-        if (!await GoTo(n => n.Id == core.Exits[0].Neighbor)) return;
-        S.Ent.Give(PickupKind.Ability, (int)Ability.ThermalShell);
-        S.InvDirty = true;
-        Exit e = S.Room!.Node.Exits.First(e => e.Neighbor == core.Id);
-        var (x, y) = RoomBuilder.DoorTile(S.Room.Node, e);
-        Warp(S.Room, new V2(x * 8 + (e.Side == Side.Left ? 24 : -24), (y + 1) * 8 - 10));
+        int core = Game.Rooms(Me).ToList().FindIndex(r => r.Kind == RoomKind.Core);
+        if (!await Enter(Game.Exits(Me, core)[0].Neighbor)) return;
+        Give(PickupKind.Ability, (int)Ability.ThermalShell);
+        WarpTo(Game.Exits(Me, S.Room).First(e => e.Neighbor == core), 24, -2);
         await Frames(30);
         await Save("core_door_" + name);
     }
 
-    PlayerEnt Dummy(WeaponType w, V2 at, int color)
-    {
-        var p = new PlayerEnt { Kind = EntKind.Player, Sub = (byte)color, Half = PlayerMove.Half, Hp = 100, MaxHp = 100 };
-        p.Give(PickupKind.Weapon, (int)w);
-        p.M.Pos = p.Pos = at;
-        S.Room!.Enter(p);
-        return p;
-    }
+    /// Lives of dummies start here, well away from those of players.
+    const uint FirstDummy = 1000;
 
     async Task Arsenal()
     {
         await GoTo(n => n.Kind == RoomKind.Portal);
         Arm(WeaponType.Sidearm);
-        Warp(S.Room!, new V2(1300, 480));
+        Warp(new V2(1300, 480));
         await Frames(50);
-        V2 at = S.Ent.Pos;
+        V2 at = S.Pos;
         for (int page = 0; page * 10 + 1 < (int)WeaponType.Count; page++)
         {
-            var crowd = Enumerable.Range(0, 10).Where(i => page * 10 + i + 1 < (int)WeaponType.Count)
-                .Select(i => Dummy((WeaponType)(page * 10 + i + 1), at + new V2((i - 4.5f) * 46, 0), 2 + i % 5)).ToList();
-            await Frames(10);
+            int count = Math.Min(10, (int)WeaponType.Count - page * 10 - 1);
+            for (int i = 0; i < count; i++) Game.AddDummy(Me, FirstDummy + (uint)i, 2 + i % 5, (WeaponType)(page * 10 + i + 1), at + new V2((i - 4.5f) * 46, 0));
+            // Nothing else happens here, so updates are rare.
+            await Frames(40);
             await Save($"arsenal_{page}");
-            foreach (PlayerEnt p in crowd) S.Room!.Leave(p);
+            for (int i = 0; i < count; i++) Game.RemoveDummy(Me, FirstDummy + (uint)i);
         }
         foreach (WeaponType w in new[] { WeaponType.FreezeRay, WeaponType.FlameThrower, WeaponType.Ricochet, WeaponType.WallGun, WeaponType.Mines, WeaponType.Grenades, WeaponType.Swapper })
         {
-            Warp(S.Room!, at);
-            PlayerEnt foe = Dummy(WeaponType.Shotgun, at + new V2(110, 0), 3);
+            Warp(at);
+            Game.AddDummy(Me, FirstDummy, 3, WeaponType.Shotgun, at + new V2(110, 0));
             Arm(w);
             Aim(400, w is WeaponType.Grenades or WeaponType.Mines ? 120 : 150);
             await Frames(5);
@@ -170,7 +166,7 @@ public partial class Shots : Node
             await Frames(w == WeaponType.FreezeRay ? 62 : w is WeaponType.WallGun or WeaponType.Swapper ? 24 : 45);
             await Save($"new_{w}");
             Key("fire_left", false);
-            S.Room!.Leave(foe);
+            Game.RemoveDummy(Me, FirstDummy);
             await Frames(40);
         }
     }
@@ -179,7 +175,7 @@ public partial class Shots : Node
     {
         _server = new ServerNode();
         AddChild(_server);
-        _server.Start(Port, new ServerConfig { Seed = 12, Cheats = true });
+        _server.Start(Port, new ServerConfig { Seed = 12, Cheats = true }, out _);
         _client = new ClientNode("127.0.0.1", Port, "SHOT");
         AddChild(_client);
         await Frames(60);
@@ -189,10 +185,10 @@ public partial class Shots : Node
         await CoreDoor("off");
         if (await GoTo(n => n.Kind == RoomKind.Generator))
         {
-            Warp(S.Room!, S.Room!.Ents.First(e => e.Kind == EntKind.Generator).Pos + new V2(24, 0));
+            Warp(Game.Find(Me, EntKind.Generator)!.Value.Pos + new V2(24, 0));
             await Frames(20);
             await Save("generator_off");
-            _server.Game!.PowerOn(S.World);
+            Game.PowerOn(Me);
             await Frames(20);
             await Save("generator_on");
             await CoreDoor("on");
@@ -200,30 +196,29 @@ public partial class Shots : Node
         foreach (PortalState state in new[] { PortalState.Searching, PortalState.Open })
         {
             await GoTo(n => n.Kind == RoomKind.Portal);
-            S.Room!.Portal!.Sub = (byte)state;
+            Game.SetSub(Me, EntKind.Portal, (int)state);
             await Frames(30);
             await Save($"portal_{state}");
         }
         await GoTo(n => n.Kind == RoomKind.Portal);
         foreach (var (name, x) in new[] { ("gallery", 300), ("floor", 1300) })
         {
-            Warp(S.Room!, new V2(x, name == "gallery" ? 200 : 480));
+            Warp(new V2(x, name == "gallery" ? 200 : 480));
             await Frames(50);
             await Save("portal_" + name);
         }
         Arm(WeaponType.Saber, WeaponType.Bombs, WeaponType.Sniper);
-        for (int i = 0; i < 4; i++) S.Ent.Give(PickupKind.Ingredient, i, 3 + i * 3);
-        foreach (Module m in new[] { Module.Plating, Module.Servo, Module.Loader }) S.Ent.Give(PickupKind.Module, (int)m);
-        S.InvDirty = true;
+        for (int i = 0; i < 4; i++) Give(PickupKind.Ingredient, i, 3 + i * 3);
+        foreach (Module m in new[] { Module.Plating, Module.Servo, Module.Loader }) Give(PickupKind.Module, (int)m);
         Key("inventory", true);
         Aim(100, 110);
         await Frames(20);
         await Save("inventory_small");
         Key("inventory", true);
         Arm(WeaponType.Smg, WeaponType.Swapper, WeaponType.MineLauncher, WeaponType.FrostPistol, WeaponType.Saber, WeaponType.SwapCannon);
-        S.Ent.Bag.SetLayout(1, S.Ent.Bag.Items[2], S.Ent.Bag.Items[2]);
-        S.Ent.Bag.SetLayout(2, S.Ent.Bag.Items[3], S.Ent.Bag.Items[4]);
         await Frames(10);
+        _client.Game.SelectLayout(1);
+        await Frames(20);
         await Save("layouts_hud");
         Key("inventory", true);
         Aim(440, 250);
@@ -244,9 +239,7 @@ public partial class Shots : Node
         if (await GoTo(n => n.Kind == RoomKind.Security)) await Save("security");
         if (await GoTo(n => n.Kind == RoomKind.Vault))
         {
-            Exit e = S.Room!.Node.Exits[0];
-            var (dx, dy) = RoomBuilder.DoorTile(S.Room.Node, e);
-            Warp(S.Room, new V2(dx * 8 + (e.Side == Side.Left ? 40 : e.Side == Side.Right ? -40 : 0), dy * 8 - 4));
+            WarpTo(Game.Exits(Me, S.Room)[0], 40, -4);
             await Frames(20);
             await Save("locked");
         }
@@ -257,12 +250,12 @@ public partial class Shots : Node
             Arm(WeaponType.MachineGun);
             await Frames(40);
             await Save($"room_{t}");
-            TileGrid tiles = S.Room!.Grid;
+            TileGrid tiles = _client.Game.Room!.Grid;
             int rung = Array.FindIndex(tiles.Cells, c => c.Mat == Mat.Ladder);
             for (int i = 0; i < 9 && tiles.At(rung % tiles.W, rung / tiles.W + 1).Mat == Mat.Ladder; i++) rung += tiles.W;
             if (rung >= 0)
             {
-                Warp(S.Room, new V2((rung % tiles.W + 1) * 8, rung / tiles.W * 8));
+                Warp(new V2((rung % tiles.W + 1) * 8, rung / tiles.W * 8));
                 Key("up", true);
                 await Frames(14);
                 Key("up", false);
@@ -293,8 +286,7 @@ public partial class Shots : Node
         {
             foreach (WeaponType gun in new[] { WeaponType.Shotgun, WeaponType.Laser, WeaponType.Lightning, WeaponType.Missiles })
             {
-                Arm(gun);
-                S.Ent.Left_!.Condition = gun switch { WeaponType.Shotgun => 0.9f, WeaponType.Laser => 0.55f, WeaponType.Lightning => 0.3f, _ => 0.08f };
+                Arm(gun switch { WeaponType.Shotgun => 0.9f, WeaponType.Laser => 0.55f, WeaponType.Lightning => 0.3f, _ => 0.08f }, gun);
                 Aim(420, 150);
                 await Frames(10);
                 Key("fire_left", true);
@@ -319,21 +311,20 @@ public partial class Shots : Node
         if (await GoTo(n => n.Kind == RoomKind.Core))
         {
             Arm(WeaponType.Halberd);
-            Warp(S.Room!, new V2(110, 180));
+            Warp(new V2(110, 180));
             for (int i = 0; i < 6; i++)
             {
                 await Frames(95);
                 await Save($"boss_{i}");
             }
         }
-        Arm(WeaponType.Saber, WeaponType.Bombs, WeaponType.Sniper);
-        for (int i = 0; i < 5; i++) S.Ent.Give(PickupKind.Ingredient, i, 3 + i * 3);
-        for (int i = 0; i < (int)Module.Count; i++) S.Ent.Give(PickupKind.Module, i);
-        for (int i = 1; i <= 6; i++) S.Ent.Give(PickupKind.Ability, i);
-        S.Ent.Give(PickupKind.Medkit, 0, 2);
-        S.Ent.Give(PickupKind.Weapon, (int)WeaponType.Shotgun, 1, 3, 0.45f);
-        S.Ent.Weapons.First(w => w.Type == WeaponType.Sniper).Condition = 0.12f;
-        S.InvDirty = true;
+        Arm(WeaponType.Saber, WeaponType.Bombs);
+        Give(PickupKind.Weapon, (int)WeaponType.Sniper, condition: 0.12f);
+        for (int i = 0; i < 5; i++) Give(PickupKind.Ingredient, i, 3 + i * 3);
+        for (int i = 0; i < (int)Module.Count; i++) Give(PickupKind.Module, i);
+        for (int i = 1; i <= 6; i++) Give(PickupKind.Ability, i);
+        Give(PickupKind.Medkit, 0, 2);
+        Give(PickupKind.Weapon, (int)WeaponType.Shotgun, 1, 3, 0.45f);
         Key("inventory", true);
         Aim(200, 60);
         await Frames(20);

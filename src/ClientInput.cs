@@ -7,15 +7,14 @@ namespace Bounty;
 /// clients can share one process, each fed through its own viewport.
 public partial class ClientInput : Node
 {
-    static readonly (string Name, Btn Btn, Key Key, Key Alt)[] Keys =
+    static readonly (string Name, Btn Btn)[] Buttons =
     {
-        ("left", Btn.Left, Key.A, Key.Left), ("right", Btn.Right, Key.D, Key.Right), ("up", Btn.Up, Key.W, Key.Up),
-        ("down", Btn.Down, Key.S, Key.Down), ("jump", Btn.Jump, Key.Space, Key.None), ("dash", Btn.Dash, Key.Shift, Key.None),
-        ("interact", Btn.Interact, Key.E, Key.None), ("detonate", Btn.Detonate, Key.F, Key.None), ("heal", Btn.Heal, Key.H, Key.None),
-        ("swap_left", Btn.SwapL, Key.Key1, Key.Q), ("swap_right", Btn.SwapR, Key.Key2, Key.R),
+        ("left", Btn.Left), ("right", Btn.Right), ("up", Btn.Up), ("down", Btn.Down), ("jump", Btn.Jump), ("dash", Btn.Dash),
+        ("interact", Btn.Interact), ("detonate", Btn.Detonate), ("heal", Btn.Heal),
+        ("fire_left", Btn.FireL), ("fire_right", Btn.FireR),
     };
 
-    static readonly (string Name, Key Key, Key Alt)[] UiKeys = { ("inventory", Key.I, Key.Tab), ("map", Key.M, Key.None), ("menu", Key.Escape, Key.None), ("console", Key.Quoteleft, Key.None) };
+    static readonly string[] UiActions = { "inventory", "map", "menu", "console", "layout_1", "layout_2", "layout_3", "layout_4", "layout_5" };
 
     Btn _tapped;
     public Btn Held { get; private set; }
@@ -24,28 +23,6 @@ public partial class ClientInput : Node
     public bool Typing { get; set; }
     public event Action<string>? UiPressed;
     public event Action<int>? Scrolled;
-
-    public static void InstallActions()
-    {
-        if (InputMap.HasAction("jump")) return;
-        foreach (var (name, _, key, alt) in Keys) Bind(name, key, alt);
-        foreach (var (name, key, alt) in UiKeys) Bind(name, key, alt);
-        BindMouse("fire_left", MouseButton.Left);
-        BindMouse("fire_right", MouseButton.Right);
-    }
-
-    static void Bind(string name, Key key, Key alt)
-    {
-        InputMap.AddAction(name);
-        foreach (Key k in new[] { key, alt })
-            if (k != Key.None) InputMap.ActionAddEvent(name, new InputEventKey { PhysicalKeycode = k });
-    }
-
-    static void BindMouse(string name, MouseButton b)
-    {
-        InputMap.AddAction(name);
-        InputMap.ActionAddEvent(name, new InputEventMouseButton { ButtonIndex = b });
-    }
 
     /// Held buttons plus anything tapped since the last call, so presses shorter than a tick still count.
     public Btn Take()
@@ -62,7 +39,7 @@ public partial class ClientInput : Node
         if (e is InputEventMouseMotion m) Mouse = m.Position;
         if (Match(e, false) is { } b) Held &= ~b;
         if (Typing && e is InputEventKey { PhysicalKeycode: Key.Quoteleft }) GetViewport().SetInputAsHandled();
-        foreach (var (name, _, _) in UiKeys)
+        foreach (string name in UiActions)
             if (e.IsActionPressed(name) && (!Typing || name is "menu" or "console"))
             {
                 UiPressed?.Invoke(name);
@@ -73,7 +50,8 @@ public partial class ClientInput : Node
     public override void _UnhandledInput(InputEvent e)
     {
         if (Typing) return;
-        if (Wheel(e) is var turn && turn != 0) Scrolled?.Invoke(turn);
+        if (e.IsActionPressed("layout_next")) Scrolled?.Invoke(1);
+        if (e.IsActionPressed("layout_prev")) Scrolled?.Invoke(-1);
         if (Match(e, true) is not { } b) return;
         Held |= b;
         _tapped |= b;
@@ -85,10 +63,8 @@ public partial class ClientInput : Node
     static Btn? Match(InputEvent e, bool down)
     {
         if (e is not (InputEventKey or InputEventMouseButton) || e.IsEcho()) return null;
-        foreach (var (name, btn, _, _) in Keys)
+        foreach (var (name, btn) in Buttons)
             if (down ? e.IsActionPressed(name) : e.IsActionReleased(name)) return btn;
-        if (down ? e.IsActionPressed("fire_left") : e.IsActionReleased("fire_left")) return Btn.FireL;
-        if (down ? e.IsActionPressed("fire_right") : e.IsActionReleased("fire_right")) return Btn.FireR;
         return null;
     }
 

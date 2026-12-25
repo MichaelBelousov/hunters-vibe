@@ -11,7 +11,7 @@ public sealed class LoopbackNetwork
 
         public End(LoopbackNetwork net, int self) { _net = net; _self = self; }
 
-        public void Poll() { if (_self == Protocol.ServerPeer) _net._now++; }
+        public void Poll() { if (_self == LegacyProtocol.ServerPeer) _net._now++; }
 
         public bool TryNext(out NetEvent e)
         {
@@ -34,8 +34,8 @@ public sealed class LoopbackNetwork
 
         public void Close()
         {
-            if (_self == Protocol.ServerPeer) return;
-            _net.Deliver(Protocol.ServerPeer, new NetEvent(NetEventKind.Disconnected, _self, Array.Empty<byte>()));
+            if (_self == LegacyProtocol.ServerPeer) return;
+            _net.Deliver(LegacyProtocol.ServerPeer, new NetEvent(NetEventKind.Disconnected, _self, Array.Empty<byte>()));
             _net._ends.Remove(_self);
         }
     }
@@ -50,8 +50,8 @@ public sealed class LoopbackNetwork
 
     public LoopbackNetwork()
     {
-        var s = new End(this, Protocol.ServerPeer);
-        _ends[Protocol.ServerPeer] = s;
+        var s = new End(this, LegacyProtocol.ServerPeer);
+        _ends[LegacyProtocol.ServerPeer] = s;
         Server = s;
     }
 
@@ -60,8 +60,8 @@ public sealed class LoopbackNetwork
         int id = _nextPeer++;
         var c = new End(this, id);
         _ends[id] = c;
-        Deliver(Protocol.ServerPeer, new NetEvent(NetEventKind.Connected, id, Array.Empty<byte>()));
-        Deliver(id, new NetEvent(NetEventKind.Connected, Protocol.ServerPeer, Array.Empty<byte>()));
+        Deliver(LegacyProtocol.ServerPeer, new NetEvent(NetEventKind.Connected, id, Array.Empty<byte>()));
+        Deliver(id, new NetEvent(NetEventKind.Connected, LegacyProtocol.ServerPeer, Array.Empty<byte>()));
         return c;
     }
 

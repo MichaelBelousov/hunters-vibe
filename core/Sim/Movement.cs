@@ -8,7 +8,7 @@ namespace Bounty.Core.Sim;
 public enum Btn : ushort
 {
     None = 0, Left = 1, Right = 2, Up = 4, Down = 8, Jump = 16, Dash = 32, FireL = 64, FireR = 128,
-    Interact = 256, Detonate = 512, SwapL = 1024, SwapR = 2048, Heal = 4096,
+    Interact = 256, Detonate = 512, Heal = 4096,
 }
 
 public struct InputFrame

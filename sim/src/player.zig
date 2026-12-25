@@ -32,8 +32,7 @@ pub const Buttons = packed struct(u16) {
     fire_r: bool = false,
     interact: bool = false,
     detonate: bool = false,
-    swap_l: bool = false,
-    swap_r: bool = false,
+    _unused: u2 = 0,
     heal: bool = false,
     _: u3 = 0,
 

@@ -1,6 +1,6 @@
 # Gameplay reference
 
-Exact weapon numbers live in `core/Sim/Defs.cs`; if this file disagrees, the code wins.
+Exact weapon numbers live in `sim/src/defs.zig`; if this file disagrees, the code wins.
 
 ## Biomes
 
@@ -44,6 +44,8 @@ Destroying a plant triggers its effect and drops an ingredient. About a quarter 
 | Frozen | Full chill | Cannot act: 1.3 seconds for players, 3 for creatures. Cannot be frozen again for 2.5 seconds after |
 | Stunned | Being swapped, nunchuks (creatures), lightning (sentries), a bulwark hitting a wall | Cannot act for a moment |
 | Out of breath | 12 seconds with your head under water | 14 damage per second until you surface. Refills in about a second |
+
+Health comes back at 1 per second once you have gone 5 seconds without losing any.
 
 Lava also deals 45 damage per second. The thermal shell makes you immune to all fire and lava damage. Dashing avoids all
 damage. Your own explosions deal 35% to you.
@@ -109,8 +111,9 @@ Numbers are small / large. Uses are how many shots (or seconds of beam) a new la
 - **Hand cannon, sniper:** pierce targets and thin cover. Right click scopes the sniper.
 - **Ricochet, disc cannon:** discs bounce and lean toward targets they can see.
 - **Saber, halberd, nunchuks:** deflect shots and bat your own explosives. Right click lunges with the halberd. Nunchuks
-  speed up as you keep swinging.
-- **Shock pistol, lightning gun:** lock onto what you aim near and chain to 2 / 4 targets.
+  speed up as you keep swinging, and shock everyone but you through water or metal they touch.
+- **Shock pistol, lightning gun:** lock onto what you aim near and chain to 2 / 4 targets. Fired
+  into water or metal that you touch, they shock you for half.
 - **Lasers:** up to 4x damage while held on one target. Overheat after about 1.4 / 3 seconds.
 - **Frost pistol, freeze ray:** chill the target and put out fire along the beam. Overheat like the lasers.
 - **Hand torch, flamethrower:** short range, set ground and bodies alight. Useless under water.

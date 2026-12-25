@@ -7,11 +7,6 @@ public enum SpawnKind : byte { Creature, Flora, Crate, Lamp, Terminal, Portal, W
 
 public readonly record struct Spawn(SpawnKind Kind, byte Sub, Vector2 Pos, bool Elite = false);
 
-public readonly record struct Gate(Ability Ability, float X0, float Y0, float X1, float Y1)
-{
-    public bool Overlaps(Vector2 p, Vector2 half) => p.X + half.X > X0 && p.X - half.X < X1 && p.Y + half.Y > Y0 && p.Y - half.Y < Y1;
-}
-
 public sealed class RoomLayout
 {
     public required TileGrid Grid;
@@ -436,9 +431,9 @@ public sealed class RoomBuilder
         for (int x = x0; x <= x1; x++)
         {
             float t = (x - x0) / (float)(x1 - x0);
-            float env = MathF.Sin(MathF.Min(1, MathF.Max(0, (t - 0.2f) / 0.55f)) * MathF.PI);
+            float env = SimMath.Sin(MathF.Min(1, MathF.Max(0, (t - 0.2f) / 0.55f)) * MathF.PI);
             int floor = FloorRow + (int)MathF.Round(amp * env);
-            int head = DoorH + (Built || x < 3 || x > CellW - 4 ? 0 : Alive ? 2 + (int)MathF.Round(1.5f * MathF.Sin(x * 0.45f)) : 1);
+            int head = DoorH + (Built || x < 3 || x > CellW - 4 ? 0 : Alive ? 2 + (int)MathF.Round(1.5f * SimMath.Sin(x * 0.45f)) : 1);
             floors[x] = floor;
             Fill(ox + x, oy + floor - head, ox + x, oy + floor - 1, Mat.Empty);
             for (int y = floor; y < floor + 2; y++)

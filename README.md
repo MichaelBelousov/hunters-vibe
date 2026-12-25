@@ -10,7 +10,8 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
 
     ./dev run                      # main menu: host or join
     ./dev run --host               # host and play straight away
-    ./dev server --port 27015      # dedicated headless server (UDP)
+    ./dev zig-server               # dedicated server without Godot: [address:port] [--seed N] [--cheats], UDP 27015
+    ./dev server --port 27015      # the same server inside headless Godot, for one match
     ./dev join 192.168.1.5:27015 --name MIKE
     ./dev edit                     # open the editor
     ./dev test                     # all suites in parallel
@@ -24,8 +25,10 @@ export, because Godot 4.4 cannot export C# projects to the web and browsers cann
 
 ## Controls
 
+These are the defaults. Every key can be changed under Controls in the pause menu (Escape), where each action takes two.
+
 A/D move, Space jump (hold to swim up), S+Space drop through platforms, W/S climb ladders (jump to let go), mouse aims, left/right click fire
-the left/right hand. mouse wheel switches weapon layout, 1/2 cycle each hand, E use, H use a medkit, F detonate bombs, Shift dash (once found), I (or Tab)
+the left/right hand. 1 to 5 pick a loadout and the mouse wheel steps through them, E use, H use a medkit, F detonate bombs, Shift dash (once found), I (or Tab)
 inventory and crafting, M map. Jumping while against a wall kicks you away from it, once per wall until you land, so
 cliffs have to be climbed by their slopes.
 
@@ -56,8 +59,10 @@ the other hand. Two-handed ones hit harder, reload less and do more (a rampart i
 | Flare pistol | Napalm launcher | | Mine layer | Mine launcher |
 | Frost pistol | Freeze ray | | Energy saber | Energy halberd |
 
-There are four weapon layouts, the numbered tabs above the hands. Pick one with the wheel or a click, then put weapons in
-the hands to fill it; the same weapon can be in several. While playing, the wheel flips through the ones that are not empty.
+There are five loadouts in a row, each a left and a right hand: room for one two-handed weapon or two one-handed ones. The
+sidearm starts in the left hand of the first. A new weapon goes to the first loadout with room, or to the pack when all are
+full. Drag weapons between loadouts in the inventory, for example to pair one-handed ones. Keys 1 to 5 pick any loadout,
+the wheel skips empty ones.
 
 Two-handed weapons wear out as they are used and break for good at zero. The bar on the weapon, in the HUD and the
 inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin, 1 circuit) to restore 60%.
@@ -107,19 +112,20 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 
 ## Layout
 
-- `sim/` Zig rules: tiles, movement, fluids and fire, inventory, weapons, creatures and the boss. `core/Core.csproj` builds
-  it into a native library that `core/Native/` calls. A recorded movement hash is checked from both languages, so if
-  movement is changed on purpose, update it in `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
-- `server/` Zig server that imports `sim/` directly and decides everything that happens in a room. Early: every room is the
-  same arena, since world generation is still C# only, and the game client cannot connect to it yet.
-  `./dev zig-server [address:port]` runs it, `zig build bench` measures it
-- `core/` plain C# with no Godot reference: world generation, simulation, protocol, server, client prediction, art baking
-- `src/` Godot side: ENet transport, input, rendering, UI
-- `tests/core/` rules and networking over a simulated lossy link; `tests/engine/` real server and clients over ENet,
-  played with emulated key and mouse events through gdUnit4
+- `sim/` Zig rules: world generation, tiles, movement, fluids and fire, inventory, weapons, creatures and the boss. Recorded
+  hashes of movement, of a riot and of whole worlds fail when any of that changes. If it was on purpose, update them; the one
+  for movement is in both `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
+- `server/` Zig server: worlds, portals, rounds and the network protocol, which `server/src/protocol.zig` describes. It runs
+  on its own, or inside the game for whoever hosts. `zig build bench` measures it
+- `core/` plain C# with no Godot reference: client prediction, client half of the protocol, art baking. `core/Core.csproj`
+  builds `server/` into the native library that `core/Native/` and `core/Net/LocalServer.cs` call
+- `src/` Godot side: input, rendering, UI
+- `tests/core/` the client against the real server over a simulated lossy link; `tests/engine/` the whole game over UDP,
+  played with emulated key and mouse events through gdUnit4. Rules and server have their own tests in `sim/` and `server/`
 
 Art is geometry baked to pixels on first use (`core/Art/Voxel.cs`); every sprite is a method in `core/Art/Models.cs`.
-Weapon numbers and creature stats are tables in `core/Sim/Defs.cs`.
+Weapon numbers and creature stats are tables in `sim/src/defs.zig`. `core/Sim/Defs.cs` has their names, and a copy of the
+numbers for the interface, which `SimLibTest` compares.
 
-The game still runs the C# rooms in `core/Sim`, so until its server is replaced the room rules exist twice. Change both:
-`tests/core/RoomParityTest.cs` plays them side by side and fails on the first bit that differs, naming the tick and field.
+A dedicated server takes any number of players up to 4096, 16 to a match. The server decides everything: clients send
+only their keys and aim, and inventory requests.

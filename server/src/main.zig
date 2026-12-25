@@ -25,12 +25,25 @@ const Udp = struct {
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    const address: net.IpAddress = if (args.len > 1) try .parseLiteral(args[1]) else .{ .ip4 = .loopback(27016) };
+    var address: net.IpAddress = .{ .ip4 = .unspecified(27015) };
+    var source: std.Random.IoSource = .{ .io = io };
+    var cfg: Server.Config = .{ .capacity = capacity, .match = .{ .seed = source.interface().int(u64) } };
+    var i: usize = 1;
+    while (i < args.len) : (i += 1) {
+        if (std.mem.eql(u8, args[i], "--cheats")) {
+            cfg.match.cheats = true;
+        } else if (std.mem.eql(u8, args[i], "--seed") and i + 1 < args.len) {
+            i += 1;
+            cfg.match.seed = try std.fmt.parseInt(u64, args[i], 10);
+        } else address = net.IpAddress.parseLiteral(args[i]) catch {
+            std.log.err("usage: bounty-server [address:port] [--seed number] [--cheats]", .{});
+            return error.BadArgument;
+        };
+    }
 
     const udp: Udp = .{ .socket = try address.bind(io, .{ .mode = .dgram, .protocol = .udp }), .io = io };
     defer udp.socket.close(io);
-    var source: std.Random.IoSource = .{ .io = io };
-    var server: Server = try .init(init.gpa, capacity, source.interface());
+    var server: Server = try .init(std.heap.smp_allocator, cfg, source.interface());
     defer server.deinit();
     std.log.info("listening on {f}", .{udp.socket.address});
 
@@ -50,6 +63,8 @@ pub fn main(init: std.process.Init) !void {
             };
         }
         server.tick(&udp);
+        var lines = std.mem.tokenizeScalar(u8, server.tools.log.take(), '\n');
+        while (lines.next()) |line| std.log.info("{s}", .{line});
         if (server.online() != players) {
             players = server.online();
             std.log.info("{d} online", .{players});

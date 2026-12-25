@@ -22,10 +22,11 @@ public partial class Main : Node
             int i = Array.IndexOf(args, key);
             return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
         }
-        int port = int.TryParse(Arg("--port"), out int p) ? p : Protocol.DefaultPort;
+        int port = int.TryParse(Arg("--port"), out int p) ? p : Wire.DefaultPort;
         ulong seed = ulong.TryParse(Arg("--seed"), out ulong s) ? s : (ulong)System.Random.Shared.NextInt64();
         _name = Arg("--name") ?? _name;
 
+        if (!args.Contains("--shots")) Controls.File = "user://controls.cfg";
         if (args.Contains("--server"))
         {
             if (!StartServer(port, seed, out string error))
@@ -34,7 +35,7 @@ public partial class Main : Node
                 GetTree().Quit(1);
                 return;
             }
-            _server!.Game!.Log = text => GD.Print(text);
+            _server!.LogToConsole = true;
             GD.Print($"Bounty Hunters server on port {port}, seed {seed}");
         }
         else if (args.Contains("--shots")) AddChild(new Shots());
@@ -47,9 +48,12 @@ public partial class Main : Node
     {
         _server = new ServerNode { Name = "Server" };
         AddChild(_server);
-        Error e = _server.Start(port, new ServerConfig { Seed = seed, Cheats = OS.IsDebugBuild() });
-        error = e == Error.Ok ? "" : $"CANNOT LISTEN ON PORT {port}: {e}";
-        if (e == Error.Ok) return true;
+        if (_server.Start(port, new ServerConfig { Seed = seed, Cheats = OS.IsDebugBuild() }, out string why))
+        {
+            error = "";
+            return true;
+        }
+        error = $"CANNOT LISTEN ON PORT {port}: {why}";
         _server.QueueFree();
         _server = null;
         return false;
@@ -100,9 +104,9 @@ public partial class Main : Node
             _address = address.Text.Trim();
         }
         col.AddChild(name);
-        col.AddChild(Ui.Button($"HOST AND PLAY (PORT {Protocol.DefaultPort})", () => { Remember(); Host(Protocol.DefaultPort, (ulong)System.Random.Shared.NextInt64()); }));
+        col.AddChild(Ui.Button($"HOST AND PLAY (PORT {Wire.DefaultPort})", () => { Remember(); Host(Wire.DefaultPort, (ulong)System.Random.Shared.NextInt64()); }));
         col.AddChild(address);
-        col.AddChild(Ui.Button("JOIN SERVER", () => { Remember(); Join(_address, Protocol.DefaultPort); }));
+        col.AddChild(Ui.Button("JOIN SERVER", () => { Remember(); Join(_address, Wire.DefaultPort); }));
         col.AddChild(Ui.Button("QUIT", () => GetTree().Quit()));
     }
 }

@@ -105,7 +105,7 @@ public sealed class Item
     }
 }
 
-/// Three grids: two hand cells, a body-shaped grid for worn gear, and a backpack. The server owns the real one; clients
+/// Three grids: a row of loadouts of two hands each, a body-shaped grid for worn gear, and a backpack. The server owns the real one; clients
 /// hold a copy and use the same rules to preview moves.
 public sealed class Inventory
 {
@@ -124,54 +124,14 @@ public sealed class Inventory
 
     public readonly List<Item> Items = new();
 
-    public const int Layouts = 4;
-    /// The layout in use. It always is whatever the hands hold, so rearranging them edits it.
+    /// How many pairs of hands the row of weapons has. Only one is in use at a time.
+    public const int Layouts = 5;
+    /// The layout in use.
     public int Layout;
-    readonly Item?[,] _saved = new Item?[Layouts, 2];
 
-    /// What a layout puts in a hand. Weapons that have since been lost or dropped leave their place empty.
-    public Item? InLayout(int layout, int hand)
-    {
-        if (layout == Layout) return At(Zone.Hands, hand, 0);
-        return _saved[layout, hand] is { } i && Items.Contains(i) ? i : null;
-    }
+    public Item? InLayout(int layout, int hand) => At(Zone.Hands, layout * 2 + hand, 0);
 
     public bool IsEmpty(int layout) => InLayout(layout, 0) == null && InLayout(layout, 1) == null;
-
-    public void SetLayout(int layout, Item? left, Item? right) => (_saved[layout, 0], _saved[layout, 1]) = (left, right);
-
-    /// Switches both hands to another layout. Weapons put away take the places of those drawn when they fit there.
-    public bool Select(int layout)
-    {
-        if (layout is < 0 or >= Layouts) return false;
-        if (layout == Layout) return true;
-        Item?[] draw = { InLayout(layout, 0), InLayout(layout, 1) }, held = { At(Zone.Hands, 0, 0), At(Zone.Hands, 1, 0) };
-        var before = Items.Select(i => (i, i.Zone, i.X, i.Y, i.Rot)).ToList();
-        var freed = draw.OfType<Item>().Distinct().Where(i => i.Zone == Zone.Pack).Select(i => (i.X, i.Y)).ToList();
-        var away = held.OfType<Item>().Distinct().Where(i => !draw.Contains(i)).ToList();
-        foreach (Item i in away) Items.Remove(i);
-        for (int h = 1; h >= 0; h--)
-            if (draw[h] is { } i) Put(i, Zone.Hands, i.Weapon!.Big ? 0 : h, 0, 0);
-        bool ok = true;
-        foreach (Item i in away.OrderByDescending(i => i.Weapon!.Info.Hands))
-        {
-            (Zone, int, int, int)? to = null;
-            foreach (var (x, y) in freed)
-                if (to == null && Blockers(i, Zone.Pack, x, y, 0) is { Count: 0 }) to = (Zone.Pack, x, y, 0);
-            to ??= Spot(i, Zone.Pack);
-            if (!(ok = to != null)) break;
-            Put(i, to!.Value.Item1, to.Value.Item2, to.Value.Item3, to.Value.Item4);
-            Items.Add(i);
-        }
-        if (!ok)
-            foreach (var (i, bz, bx, by, br) in before) Put(i, bz, bx, by, br);
-        Items.Clear();
-        Items.AddRange(before.Select(b => b.i));
-        if (!ok) return false;
-        SetLayout(Layout, held[0], held[1]);
-        Layout = layout;
-        return true;
-    }
 
     /// The next layout in a direction that holds anything, or the current one.
     public int NextLayout(int dir)
@@ -184,7 +144,7 @@ public sealed class Inventory
         return Layout;
     }
 
-    public static (int W, int H) Size(Zone z) => z switch { Zone.Hands => (2, 1), Zone.Body => (Body[0].Length, Body.Length), _ => (8, 7) };
+    public static (int W, int H) Size(Zone z) => z switch { Zone.Hands => (Layouts * 2, 1), Zone.Body => (Body[0].Length, Body.Length), _ => (8, 7) };
 
     public static bool Has(Zone z, int x, int y)
     {
@@ -201,7 +161,7 @@ public sealed class Inventory
 
     public Item? At(Zone z, int x, int y) => Items.Find(i => i.Zone == z && i.Cells(i.Rot).Any(c => (i.X + c.X, i.Y + c.Y) == (x, y)));
     public Item? Find(int id) => Items.Find(i => i.Id == id);
-    public Weapon? Hand(int x) => At(Zone.Hands, x, 0)?.Weapon;
+    public Weapon? Hand(int x) => InLayout(Layout, x)?.Weapon;
     public bool Carries(PickupKind kind, int sub) => Items.Exists(i => i.Is(kind, sub));
     public int Count(PickupKind kind, int sub) => Items.Where(i => i.Is(kind, sub)).Sum(i => i.Count);
     public int Worn(PickupKind kind, int sub) => Items.Count(i => i.Zone == Zone.Body && i.Is(kind, sub));
@@ -210,6 +170,8 @@ public sealed class Inventory
     List<Item>? Blockers(Item item, Zone z, int x, int y, int rot)
     {
         if (!Allowed(z, item)) return null;
+        // A two-handed weapon has to be in both hands of the same layout.
+        if (z == Zone.Hands && x % 2 != 0 && item.Weapon is { Big: true }) return null;
         var hit = new List<Item>();
         foreach (var (cx, cy) in item.Cells(rot))
         {
@@ -237,7 +199,7 @@ public sealed class Inventory
         : Spot(item, Zone.Pack);
 
     public bool HasRoom(PickupKind kind, int sub) =>
-        Items.Exists(i => i.Is(kind, sub) && i.Count < ItemInfo.Stack(kind)) || Spot(new Item { Kind = kind, Sub = (byte)sub }) != null;
+        Items.Exists(i => i.Is(kind, sub) && i.Count < ItemInfo.Stack(kind)) || Spot(new Item { Kind = kind, Sub = (byte)sub, Weapon = kind == PickupKind.Weapon ? new Weapon((WeaponType)sub, 1) : null }) != null;
 
     /// Stores as many as fit, topping up stacks first and equipping what it can. Returns how many were left over.
     public int Add(PickupKind kind, int sub, int count = 1, int level = 1, float condition = 1)
@@ -252,9 +214,9 @@ public sealed class Inventory
         for (int guard = 0; guard < 255 && count > 0; guard++)
         {
             var item = new Item { Kind = kind, Sub = (byte)sub, Count = Math.Min(count, stack) };
+            if (kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)sub, level) { Condition = condition };
             if (Spot(item) is not { } at || Items.Count >= 250) break;
             Put(item, at.Item1, at.Item2, at.Item3, at.Item4);
-            if (kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)sub, level) { Condition = condition };
             item.Id = (byte)Enumerable.Range(1, 255).First(n => Find(n) == null);
             Items.Add(item);
             count -= item.Count;
@@ -262,7 +224,8 @@ public sealed class Inventory
         return count;
     }
 
-    /// Moves an item. Whatever was there goes to the spot it came from, or else into the pack; if that fails nothing moves.
+    /// Moves an item. Whatever was there goes to the spot it came from, or else wherever there is room; if that fails
+    /// nothing moves.
     public bool Move(Item item, Zone z, int x, int y, int rot)
     {
         if (Blockers(item, z, x, y, rot) is not { } inWay) return false;
@@ -277,17 +240,19 @@ public sealed class Inventory
         var (oz, ox, oy) = (item.Zone, item.X, item.Y);
         Put(item, z, x, y, rot);
         foreach (Item o in inWay) Items.Remove(o);
-        bool ok = true;
+        bool within = oz == Zone.Hands && z == Zone.Hands, ok = true;
         foreach (Item o in inWay)
         {
-            var to = Blockers(o, oz, ox, oy, o.Rot) is { Count: 0 } ? (oz, ox, oy, o.Rot) : Spot(o, Zone.Pack);
+            // Two one-handed weapons trade places with a two-handed one as a pair.
+            int bx = !within ? ox : ox / 2 * 2 + (item.Weapon!.Big ? o.X % 2 : o.Weapon!.Big ? 0 : ox % 2);
+            var to = Blockers(o, oz, bx, oy, o.Rot) is { Count: 0 } ? (oz, bx, oy, o.Rot) : oz == Zone.Hands ? Spot(o) : Spot(o, Zone.Pack);
             if (to is { } t) Put(o, t.Item1, t.Item2, t.Item3, t.Item4);
             else ok = false;
             if (!ok) break;
             Items.Add(o);
         }
         if (!ok)
-            foreach (var (i, bz, bx, by, br) in before) Put(i, bz, bx, by, br);
+            foreach (var (i, wz, wx, wy, wr) in before) Put(i, wz, wx, wy, wr);
         Items.Clear();
         Items.AddRange(before.Select(b => b.i));
         return ok;
@@ -301,27 +266,17 @@ public sealed class Inventory
         return copy.Find(item.Id) is { } same && copy.Move(same, z, x, y, rot);
     }
 
-    /// Hand to pack or back, body to pack or back.
+    /// Hand to pack or back, body to pack or back. Weapons go to the layout in use if it has room, or to the first that does.
     public bool Toggle(Item item)
     {
         Zone home = item.Kind == PickupKind.Weapon ? Zone.Hands : Zone.Body;
         if (!Allowed(home, item)) return false;
         Zone goal = item.Zone == home ? Zone.Pack : home;
+        if (goal == Zone.Hands)
+            for (int h = 0; h < 2; h++)
+                if (Blockers(item, goal, Layout * 2 + h, 0, 0) is { Count: 0 }) return Move(item, goal, Layout * 2 + h, 0, 0);
         if (Spot(item, goal) is { } at) return Move(item, at.Item1, at.Item2, at.Item3, at.Item4);
-        return goal == Zone.Hands && Move(item, Zone.Hands, 0, 0, 0);
-    }
-
-    /// Swaps the next carried weapon into a hand, skipping any that would leave no room for the old one.
-    public bool Cycle(int hand)
-    {
-        var all = Items.Where(i => i.Kind == PickupKind.Weapon).ToList();
-        int cur = At(Zone.Hands, hand, 0) is { } held ? all.IndexOf(held) : -1;
-        for (int k = 1; k <= all.Count; k++)
-        {
-            Item next = all[(cur + k + all.Count) % all.Count];
-            if (next.Zone == Zone.Pack && Move(next, Zone.Hands, next.Weapon!.Info.Hands == 2 ? 0 : hand, 0, 0)) return true;
-        }
-        return false;
+        return goal == Zone.Hands && Move(item, Zone.Hands, Layout * 2, 0, 0);
     }
 
     public bool Spend(PickupKind kind, int sub, int count)

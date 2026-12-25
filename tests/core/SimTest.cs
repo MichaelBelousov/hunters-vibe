@@ -163,47 +163,6 @@ public class SimTest
     }
 
     [TestCase]
-    public void LayoutsRememberWhatEachHandHolds()
-    {
-        var a = new Arena(WeaponType.Smg, WeaponType.Swapper, WeaponType.Shotgun);
-        Inventory bag = a.P.Bag;
-        Item smg = bag.Items[0], swap = bag.Items[1], shotgun = bag.Items[2];
-        a.Room.ScrollLayout(a.P, 1);
-        AssertInt(bag.Layout).IsEqual(0);
-
-        AssertBool(bag.Select(1)).IsTrue();
-        AssertObject(bag.Hand(0)).IsNull();
-        AssertBool(bag.Move(shotgun, Zone.Hands, 0, 0, 0)).IsTrue();
-        a.Room.ScrollLayout(a.P, 1);
-        AssertInt(bag.Layout).IsEqual(0);
-        AssertObject(a.P.Left_!).IsEqual(smg.Weapon!);
-        AssertObject(a.P.Right_!).IsEqual(swap.Weapon!);
-        a.Room.ScrollLayout(a.P, -1);
-        AssertInt(bag.Layout).IsEqual(1);
-        AssertObject(a.P.Right_!).IsEqual(shotgun.Weapon!);
-
-        a.Room.PutDown(a.P, swap);
-        a.Room.ScrollLayout(a.P, 1);
-        AssertObject(a.P.Left_!).IsEqual(smg.Weapon!);
-        AssertObject(a.P.Right_).IsNull();
-        a.Room.PutDown(a.P, shotgun);
-        AssertBool(bag.IsEmpty(1)).IsTrue();
-    }
-
-    [TestCase]
-    public void AFullPackRefusesALayoutWithoutLosingAnything()
-    {
-        var a = new Arena(WeaponType.Shotgun);
-        Inventory bag = a.P.Bag;
-        for (int i = 0; i < 56; i++) a.P.Give(PickupKind.Medkit, 0, 3);
-        int items = bag.Items.Count;
-        AssertBool(bag.Select(2)).IsFalse();
-        AssertInt(bag.Items.Count).IsEqual(items);
-        AssertInt(bag.Layout).IsEqual(0);
-        AssertThat(a.P.Left_!.Type).IsEqual(WeaponType.Shotgun);
-    }
-
-    [TestCase]
     public void LargeGadgetsDoMore()
     {
         var a = new Arena(WeaponType.DiscCannon);
@@ -220,21 +179,6 @@ public class SimTest
             return c.Count(x => x.Mat == Mat.Energy);
         }
         AssertInt(Wall(WeaponType.Rampart)).IsGreater(Wall(WeaponType.WallGun));
-    }
-
-    [TestCase]
-    public void AFoundLongGunIsOneKeyAway()
-    {
-        var a = new Arena(WeaponType.Sidearm);
-        a.Room.Take(a.P, a.Room.Drop(PickupKind.Weapon, (int)WeaponType.Shotgun, 1, a.P.Pos));
-        AssertThat(a.P.Left_!.Type).IsEqual(WeaponType.Sidearm);
-        a.Step(1, Btn.SwapL);
-        AssertThat(a.P.Left_!.Type).IsEqual(WeaponType.Shotgun);
-        AssertObject(a.P.Right_!).IsEqual(a.P.Left_!);
-        a.Step(1);
-        a.Step(1, Btn.SwapL);
-        AssertThat(a.P.Left_!.Type).IsEqual(WeaponType.Sidearm);
-        AssertObject(a.P.Right_).IsNull();
     }
 
     [TestCase]

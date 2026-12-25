@@ -595,23 +595,4 @@ public class RoomParityTest
             }
         });
     }
-
-    [TestCase]
-    public void TablesAgree()
-    {
-        for (int i = 0; i < (int)WeaponType.Count; i++)
-        {
-            WeaponInfo w = WeaponInfo.Of((WeaponType)i);
-            AssertThat(SimLib.Weapon(i)).IsEqual(new SimLib.WeaponRow((byte)w.Hands, w.Type, w.Base, w.Damage, w.Cooldown, w.Mag, w.Reload, w.Life));
-        }
-        for (int i = 0; i < (int)Species.Count; i++)
-        {
-            SpeciesInfo s = SpeciesInfo.Of((Species)i);
-            SimLib.SpeciesRow z = SimLib.Creature(i);
-            AssertThat((z.Hostile, z.Flies, z.Drop, (int)z.DropMax)).IsEqual((s.Temper == Temper.Hostile, s.Flies, s.Drop, s.DropMax));
-            AssertThat((z.Hp, z.HalfW, z.HalfH, z.Speed, z.Damage, z.Sight)).IsEqual((s.Hp, s.HalfW, s.HalfH, s.Speed, s.Damage, s.Sight));
-            for (int k = 0; k < s.Resist.Length; k++) AssertThat(z.Resist((DamageType)k)).IsEqual(s.Resist[k]);
-        }
-        AssertThat((SimLib.WeaponCount, SimLib.SpeciesCount)).IsEqual(((int)WeaponType.Count, (int)Species.Count));
-    }
 }

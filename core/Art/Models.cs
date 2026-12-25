@@ -379,7 +379,7 @@ public static class Models
             }
             case EntKind.Portal:
             {
-                Vector2 h = RoomSim.PortalHalf, mid = h + new Vector2(8, 4);
+                Vector2 h = Interact.PortalHalf, mid = h + new Vector2(8, 4);
                 var v = new Voxels((int)(h.X * 2) + 16, (int)(h.Y * 2) + 8, 22);
                 Ramp lit = frame == 0 ? Dark : Violet;
                 float foot = mid.Y + h.Y;

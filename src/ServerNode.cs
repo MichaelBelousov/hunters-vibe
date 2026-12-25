@@ -1,21 +1,42 @@
+using System.Net.Sockets;
 using Bounty.Core.Net;
 using Godot;
 
 namespace Bounty;
 
+/// Hosts a server inside the game. Its rules and netcode are native code from server/; this only gives it a socket and a clock.
 public partial class ServerNode : Node
 {
-    ENetTransport? _net;
-    public GameServer? Game { get; private set; }
+    UdpHost? _host;
 
-    public Error Start(int port, ServerConfig cfg)
+    public LocalServer? Game => _host?.Server;
+    public bool LogToConsole { get; set; }
+
+    public bool Start(int port, ServerConfig cfg, out string error)
     {
-        _net = ENetTransport.Listen(port, cfg.MaxPlayers, out Error err);
-        if (_net == null) return err;
-        Game = new GameServer(_net, cfg);
-        return Error.Ok;
+        error = "";
+        try
+        {
+            _host = new UdpHost(port, cfg);
+        }
+        catch (SocketException e)
+        {
+            error = e.SocketErrorCode.ToString();
+        }
+        return _host != null;
     }
 
-    public override void _PhysicsProcess(double delta) => Game?.Tick();
-    public override void _ExitTree() => _net?.Close();
+    public override void _PhysicsProcess(double delta)
+    {
+        if (_host == null) return;
+        _host.Tick();
+        foreach (string line in _host.Server.TakeLog())
+            if (LogToConsole) GD.Print(line);
+    }
+
+    public override void _ExitTree()
+    {
+        _host?.Dispose();
+        _host = null;
+    }
 }

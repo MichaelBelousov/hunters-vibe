@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Security.Cryptography;
 using Bounty.Core.Sim;
 using Bounty.Core.World;
 
@@ -41,24 +42,36 @@ public enum LinkState { Connecting, Joined, Refused, Lost }
 /// Client half of the protocol: predicts its own movement and interpolates everything else.
 public sealed class GameClient
 {
-    const int History = 240;
+    const int History = 240, HelloTicks = 15, ResendTicks = 6, TimeoutTicks = 8 * 60;
 
-    readonly ITransport _net;
+    readonly ILink _net;
     readonly string _name;
+    readonly ulong _nonce = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
+    ulong _cookie, _key;
+    uint _slot;
+    readonly StreamReceiver _stream = new();
+    readonly List<(ushort Seq, byte[] Bytes)> _commands = new();
+    ushort _commandSeq;
+    int _tick, _heard, _nextHello, _nextCommands;
     readonly List<InputFrame> _pending = new();
-    uint _seq, _lastSnap;
-    float _sinceSnap;
+    uint _seq;
+    /// The update being put together: its tick and which of its parts have come.
+    uint _state, _parts;
+    float _sinceState;
     MoveState _move;
 
-    public GameClient(ITransport net, string name)
+    public GameClient(ILink net, string name)
     {
         _net = net;
-        _name = name;
+        _name = new string(name.Where(c => c is >= ' ' and <= '~').Take(Wire.MaxName).ToArray());
     }
 
     public LinkState Link { get; private set; }
     public string LinkError { get; private set; } = "";
+    /// This player's id within the match, from 1.
     public int Session { get; private set; }
+    /// This player's place among everyone on the server.
+    public uint Slot => _slot;
     public ClientRoom? Room { get; private set; }
     public MoveState Move => _move;
     public Vector2 Smoothing { get; private set; }
@@ -87,22 +100,31 @@ public sealed class GameClient
 
     public void Tick(Btn buttons, float aim)
     {
-        _net.Poll();
-        for (int i = 0; i < 4096 && _net.TryNext(out NetEvent e); i++) Handle(e);
-        if (Link != LinkState.Joined || Room == null) return;
+        _tick++;
+        for (int i = 0; i < 4096 && _net.TryReceive(out ArraySegment<byte> data); i++) Handle(data);
+        if (Link == LinkState.Connecting) Greet();
+        if (Link != LinkState.Joined) return;
+        if (_tick - _heard > TimeoutTicks)
+        {
+            (Link, LinkError) = (LinkState.Lost, "CONNECTION LOST");
+            return;
+        }
 
-        var f = new InputFrame { Seq = ++_seq, Buttons = buttons, Aim = InputFrame.PackAngle(aim) };
-        _pending.Add(f);
-        if (_pending.Count > History) _pending.RemoveAt(0);
-        int n = Math.Min(Protocol.InputRedundancy, _pending.Count);
-        var w = new PacketWriter(Ask.Input).U8(n);
-        for (int i = _pending.Count - n; i < _pending.Count; i++) w.U32(_pending[i].Seq).U16((int)_pending[i].Buttons).U16(_pending[i].Aim);
-        _net.Send(Protocol.ServerPeer, w.Done(), false);
+        bool playing = Room != null && KilledBy == null;
+        if (playing)
+        {
+            var f = new InputFrame { Seq = ++_seq, Buttons = buttons, Aim = InputFrame.PackAngle(aim) };
+            _pending.Add(f);
+            if (_pending.Count > History) _pending.RemoveAt(0);
+            if (Alive) Predict(f);
+        }
+        SendInput(playing ? Math.Min(Wire.InputRedundancy, _pending.Count) : 0);
+        SendCommands();
+        if (Room == null) return;
 
-        if (Alive) Predict(f);
         Smoothing *= 0.8f;
-        _sinceSnap += PlayerMove.Dt;
-        float t = Math.Clamp(_sinceSnap / (2.5f * PlayerMove.Dt), 0, 1);
+        _sinceState += PlayerMove.Dt;
+        float t = Math.Clamp(_sinceState / (2.5f * PlayerMove.Dt), 0, 1);
         foreach (Ghost g in Room.Ghosts.Values)
         {
             g.Pos = Vector2.Lerp(g.PrevPos, g.NextPos, t);
@@ -111,93 +133,192 @@ public sealed class GameClient
         }
     }
 
+    void Greet()
+    {
+        if (_tick < _nextHello) return;
+        _nextHello = _tick + HelloTicks;
+        Span<byte> packet = stackalloc byte[Wire.HelloSize];
+        packet.Clear();
+        var w = new WireWriter(packet);
+        w.U8((int)Wire.Ask.Hello);
+        w.U16(Wire.Version);
+        w.U64(_nonce);
+        w.U64(_cookie);
+        w.Text(_name);
+        _net.Send(packet);
+    }
+
+    WireWriter Begin(Span<byte> packet, Wire.Ask ask)
+    {
+        var w = new WireWriter(packet);
+        w.U8((int)ask);
+        w.U32(_slot);
+        w.U64(_key);
+        return w;
+    }
+
+    /// Also tells the server what has arrived, so it goes out every tick even when there is no input.
+    void SendInput(int n)
+    {
+        WireWriter w = Begin(stackalloc byte[64], Wire.Ask.Input);
+        w.U32(_stream.Have);
+        w.U8(n);
+        for (int i = _pending.Count - n; i < _pending.Count; i++)
+        {
+            w.U32(_pending[i].Seq);
+            w.U16((int)_pending[i].Buttons);
+            w.U16(_pending[i].Aim);
+        }
+        _net.Send(w.Written);
+    }
+
+    /// Repeats commands until the server says it has carried them out.
+    void SendCommands()
+    {
+        if (_commands.Count == 0 || _tick < _nextCommands) return;
+        _nextCommands = _tick + ResendTicks;
+        int n = Math.Min(Wire.MaxCommands, _commands.Count);
+        WireWriter w = Begin(stackalloc byte[64], Wire.Ask.Command);
+        w.U16(_commands[0].Seq);
+        w.U8(n);
+        for (int i = 0; i < n; i++)
+            foreach (byte b in _commands[i].Bytes) w.U8(b);
+        _net.Send(w.Written);
+    }
+
     void Predict(InputFrame f)
     {
         if (Stunned) f.Buttons = Btn.None;
         PlayerMove.Step(ref _move, f, Room!.Grid, Room.Gates, Abilities);
     }
 
-    public void MoveItem(int id, Zone z, int x, int y, int rot) => Send(new PacketWriter(Ask.Move).U8(id).U8((int)z).U8(x).U8(y).U8(rot));
-    public void UseItem(int id) => Send(new PacketWriter(Ask.Use).U8(id));
-    public void Spawn(PickupKind kind, int sub) => Send(new PacketWriter(Ask.Spawn).U8((int)kind).U8(sub));
-    public void SelectLayout(int layout) => Send(new PacketWriter(Ask.Layout).U8(layout));
-    public void ScrollLayout(int dir) => Send(new PacketWriter(Ask.Scroll).Bool(dir > 0));
-    public void Craft(int recipe) => Send(new PacketWriter(Ask.Craft).U8(recipe));
-    public void Discard(int id) => Send(new PacketWriter(Ask.Discard).U8(id));
-    void Send(PacketWriter w) => _net.Send(Protocol.ServerPeer, w.Done(), true);
-    public void Close() => _net.Close();
+    public void MoveItem(int id, Zone z, int x, int y, int rot) => Order(Wire.Command.Move, id, (int)z, x, y, rot);
+    public void UseItem(int id) => Order(Wire.Command.Use, id);
+    public void Spawn(PickupKind kind, int sub) => Order(Wire.Command.Conjure, (int)kind, sub);
+    public void SelectLayout(int layout) => Order(Wire.Command.SelectLayout, layout);
+    public void ScrollLayout(int dir) => Order(Wire.Command.ScrollLayout, dir > 0 ? 1 : 0);
+    public void Craft(int recipe) => Order(Wire.Command.Craft, recipe);
+    public void Discard(int id) => Order(Wire.Command.Discard, id);
 
-    void Handle(NetEvent e)
+    void Order(Wire.Command command, params int[] fields)
     {
-        switch (e.Kind)
-        {
-            case NetEventKind.Connected:
-                Send(new PacketWriter(Ask.Hello).U16(Protocol.Version).Str(_name));
-                return;
-            case NetEventKind.Disconnected:
-                if (Link != LinkState.Refused) (Link, LinkError) = (LinkState.Lost, "CONNECTION LOST");
-                return;
-        }
-        try
-        {
-            Dispatch(new PacketReader(e.Data));
-        }
-        catch (PacketException) { }
+        var bytes = new byte[Wire.CommandSize];
+        bytes[0] = (byte)command;
+        for (int i = 0; i < fields.Length; i++) bytes[i + 1] = (byte)fields[i];
+        _commands.Add((++_commandSeq, bytes));
+        if (_commands.Count <= Wire.MaxCommands) _nextCommands = _tick;
     }
 
-    void Dispatch(PacketReader r)
+    public void Close()
     {
-        switch ((Op)r.U8())
+        if (Link == LinkState.Joined)
         {
-            case Op.Welcome:
+            // Nobody will be here to repeat it, and otherwise the server waits for a timeout.
+            WireWriter w = Begin(stackalloc byte[16], Wire.Ask.Leave);
+            for (int i = 0; i < 3; i++) _net.Send(w.Written);
+        }
+        _net.Close();
+    }
+
+    void Handle(ReadOnlySpan<byte> data)
+    {
+        try
+        {
+            Dispatch(new WireReader(data));
+        }
+        catch (WireException) { }
+    }
+
+    void Dispatch(WireReader r)
+    {
+        var tell = (Wire.Tell)r.U8();
+        if (tell is Wire.Tell.State or Wire.Tell.Stream)
+        {
+            if (Link != LinkState.Joined) return;
+            _heard = _tick;
+            if (tell == Wire.Tell.State) ReadState(r);
+            else
+            {
+                _stream.Add(r.U32(), r.Rest);
+                for (int i = 0; i < 100_000 && _stream.TryRead(out ReadOnlySpan<byte> message); i++) Read(new WireReader(message));
+            }
+            return;
+        }
+        if (Link != LinkState.Connecting || r.U64() != _nonce) return;
+        switch (tell)
+        {
+            case Wire.Tell.Challenge:
+                _cookie = r.U64();
+                _nextHello = _tick;
+                break;
+            case Wire.Tell.Refused:
+                (Link, LinkError) = (LinkState.Refused, r.U8() == 0 ? "SERVER RUNS ANOTHER VERSION" : "SERVER FULL");
+                break;
+            case Wire.Tell.Welcome:
+                _slot = r.U32();
+                _key = r.U64();
                 Session = r.U8();
                 Link = LinkState.Joined;
+                _heard = _tick;
                 break;
-            case Op.Refused:
-                (Link, LinkError) = (LinkState.Refused, r.Str());
+        }
+    }
+
+    void Read(WireReader r)
+    {
+        switch ((Wire.Message)r.U8())
+        {
+            case Wire.Message.NewRun:
+                Victor = null;
+                Maps.Clear();
+                Markers.Clear();
                 break;
-            case Op.Room: ReadRoom(r); break;
-            case Op.Tiles: ReadTiles(r); break;
-            case Op.Snap: ReadSnap(r); break;
-            case Op.Inventory: ReadInventory(r); break;
-            case Op.Map: ReadMap(r); break;
-            case Op.Marker:
+            case Wire.Message.Room: ReadRoom(r); break;
+            case Wire.Message.Tiles: ReadTiles(r); break;
+            case Wire.Message.Bag: ReadInventory(r); break;
+            case Wire.Message.Map: ReadMap(r); break;
+            case Wire.Message.Marker:
                 int marked = r.U16();
                 Markers[marked] = new();
                 for (int i = 0, n = r.U8(); i < n; i++)
                 {
                     var kind = (RoomKind)r.U8();
-                    Markers[marked].Add((r.I16(), r.I16(), kind));
+                    Markers[marked].Add((r.I8(), r.I8(), kind));
                 }
                 break;
-            case Op.Roster:
+            case Wire.Message.Roster:
                 Roster.Clear();
                 for (int i = 0, n = r.U8(); i < n; i++)
-                    Roster.Add(new RosterEntry(r.U8(), r.Str(), r.U16(), r.U16(), r.U8(), r.U8(), r.U8()));
+                    Roster.Add(new RosterEntry(r.U8(), r.Text(), r.U16(), r.U16(), r.U8(), r.U8(), r.U8()));
                 break;
-            case Op.Toast: Toasts.Add(r.Str()); break;
-            case Op.Died:
-                KilledBy = r.Str();
+            case Wire.Message.Text: Toasts.Add(r.Text()); break;
+            case Wire.Message.Notice: Toasts.Add(Notices.Text((NoticeKind)r.U8(), (PickupKind)r.U8(), r.U8(), r.U8())); break;
+            case Wire.Message.Claimed:
+                r.U8();
+                string victim = r.Text();
+                Toasts.Add($"{victim} WAS CLAIMED BY {ReadKiller(ref r)}");
+                break;
+            case Wire.Message.Died:
+                r.U8();
+                r.Text();
+                KilledBy = ReadKiller(ref r);
                 (Alive, Hp) = (false, 0);
+                _pending.Clear();
                 Room?.Ghosts.Remove(Room.SelfId);
                 break;
-            case Op.NewRun:
-                Victor = null;
-                Maps.Clear();
-                Markers.Clear();
-                break;
-            case Op.Victory: Victor = (r.U8(), r.Str()); break;
+            case Wire.Message.Victory: Victor = (r.U8(), r.Text()); break;
         }
     }
 
-    static Cell ReadCell(PacketReader r)
+    static string ReadKiller(ref WireReader r) => Notices.Killer(r.Bool(), (EntKind)r.U8(), r.U8(), r.Text());
+
+    static Cell ReadCell(ref WireReader r)
     {
-        var mat = (Mat)r.U8();
-        byte fl = r.U8();
-        return new Cell { Mat = mat, Fluid = (Fluid)(fl >> 4), Level = (byte)(fl & 15), Fire = (byte)(r.Bool() ? 1 : 0) };
+        int v = r.U16();
+        return new Cell { Mat = (Mat)(v & 127), Fire = (byte)(v >> 7 & 1), Level = (byte)(v >> 8 & 15), Fluid = (Fluid)(v >> 12) };
     }
 
-    void ReadRoom(PacketReader r)
+    void ReadRoom(WireReader r)
     {
         ushort serial = r.U16();
         int world = r.U16(), id = r.U16();
@@ -212,8 +333,8 @@ public sealed class GameClient
         for (int i = 0; i < grid.Cells.Length;)
         {
             int run = r.U8();
-            Cell c = ReadCell(r);
-            if (run == 0) throw new PacketException();
+            Cell c = ReadCell(ref r);
+            if (run == 0) throw new WireException();
             for (int k = 0; k < run && i < grid.Cells.Length; k++) grid.Cells[i++] = c;
         }
         Room = new ClientRoom { Serial = serial, SelfId = self, World = world, Id = id, Ring = ring, Kind = kind, Theme = theme, Grid = grid, Gates = gates };
@@ -223,76 +344,91 @@ public sealed class GameClient
         Alive = false;
     }
 
-    void ReadTiles(PacketReader r)
+    void ReadTiles(WireReader r)
     {
         if (Room == null || r.U16() != Room.Serial) return;
         for (int i = 0, n = r.U16(); i < n; i++)
         {
             int k = r.U16();
-            Cell c = ReadCell(r);
+            Cell c = ReadCell(ref r);
             if (k >= Room.Grid.Cells.Length) continue;
             Room.Grid.Cells[k] = c;
             ChangedTiles.Add(k);
         }
     }
 
-    void ReadSnap(PacketReader r)
+    void ReadState(WireReader r)
     {
-        if (Room == null || KilledBy != null || r.U16() != Room.Serial) return;
+        if (r.U16() != Room?.Serial || KilledBy != null) return;
         uint tick = r.U32();
-        if (tick <= _lastSnap) return;
-        _lastSnap = tick;
-        _sinceSnap = 0;
+        int part = r.U8(), parts = r.U8();
+        if (tick < _state || part >= Math.Min(parts, (byte)32)) return;
+        if (tick > _state) (_state, _parts, _sinceState) = (tick, 0, 0);
+        if ((_parts & 1u << part) != 0) return;
+        _parts |= 1u << part;
+        if (part == 0) ReadSelf(ref r);
+
+        for (int i = 0, n = r.U8(); i < n; i++) ReadGhost(ref r, tick);
+        for (int i = 0, n = r.U8(); i < n; i++) Fx.Add(new Fx((FxKind)r.U8(), P: r.U8(), A: r.Spot(), B: r.Spot()));
+        if (Fx.Count > 2000) Fx.RemoveRange(0, 1000);
+
+        if (Room.Ghosts.TryGetValue(Room.SelfId, out Ghost? self) && self.Seen == tick && (_parts & 1) != 0) Alive = true;
+        if (BitOperations.PopCount(_parts) < parts) return;
+        // Whatever is missing from a complete update is gone.
+        foreach (ushort id in Room.Ghosts.Where(k => k.Value.Seen != tick).Select(k => k.Key).ToArray()) Room.Ghosts.Remove(id);
+    }
+
+    static HandView ReadHand(ref WireReader r) => new(r.U8(), r.Fraction(), r.Fraction(), r.Bool());
+
+    void ReadSelf(ref WireReader r)
+    {
         uint ack = r.U32();
+        ushort done = r.U16();
+        _commands.RemoveAll(c => (short)(c.Seq - done) <= 0);
         var m = new MoveState
         {
-            Pos = r.V2(), Vel = r.V2(), DashDir = r.V2(), Coyote = r.F32(), Buffer = r.F32(), DashTime = r.F32(), DashCool = r.F32(),
-            DropTime = r.F32(), Face = (sbyte)(r.U8() - 1), Wall = (sbyte)(r.U8() - 1), Kicked = (sbyte)(r.U8() - 1), AirJumps = r.U8(), Ground = r.Bool(), Climb = r.Bool(), Prev = (Btn)r.U16(),
+            Pos = r.V2(), Vel = r.V2(), DashDir = r.V2(), Coyote = r.F32(), Buffer = r.F32(), DashTime = r.F32(), DashCool = r.F32(), DropTime = r.F32(),
+            Face = r.I8(), Wall = r.I8(), Kicked = r.I8(), AirJumps = r.U8(), Ground = r.Bool(), Climb = r.Bool(), Prev = (Btn)r.U16(),
         };
         Hp = r.F32();
         MaxHp = r.F32();
+        Breath = r.Fraction();
         Stunned = r.Bool();
         Scoped = r.Bool();
-        Breath = r.U8() / 255f;
-        LeftHand = new HandView(r.U8(), r.U8() / 255f, r.U8() / 255f, r.Bool());
-        RightHand = new HandView(r.U8(), r.U8() / 255f, r.U8() / 255f, r.Bool());
+        LeftHand = ReadHand(ref r);
+        RightHand = ReadHand(ref r);
 
-        bool fresh = !Alive;
         Vector2 before = _move.Pos;
         _move = m;
         _pending.RemoveAll(f => f.Seq <= ack);
         foreach (InputFrame f in _pending) Predict(f);
         Vector2 err = before - _move.Pos;
-        Smoothing = fresh || err.Length() > 48 ? Vector2.Zero : Smoothing + err;
-
-        for (int i = 0, n = r.U16(); i < n; i++)
-        {
-            ushort id = r.U16();
-            if (!Room.Ghosts.TryGetValue(id, out Ghost? g)) Room.Ghosts[id] = g = new Ghost { Id = id };
-            g.Kind = (EntKind)r.U8();
-            g.Sub = r.U8();
-            Vector2 pos = r.Fix();
-            g.PrevPos = g.Seen == 0 || Vector2.Distance(pos, g.Pos) > 64 ? pos : g.Pos;
-            g.Vel = pos - g.NextPos;
-            g.NextPos = pos;
-            if (g.Seen == 0) g.Pos = pos;
-            g.Flags = (EntFlags)r.U16();
-            g.Anim = r.U8();
-            float hp = r.U8() / 255f;
-            if (g.Seen != 0 && hp < g.Hp - 0.002f) g.HurtFlash = 0.08f;
-            g.Hp = hp;
-            g.Angle = r.U8() / 256f * MathF.Tau;
-            g.A = r.U8();
-            g.B = r.U8();
-            g.Seen = tick;
-        }
-        Alive = Room.Ghosts.TryGetValue(Room.SelfId, out Ghost? self) && self.Seen == tick;
-        foreach (ushort id in Room.Ghosts.Where(k => k.Value.Seen != tick).Select(k => k.Key).ToArray()) Room.Ghosts.Remove(id);
-        for (int i = 0, n = r.U8(); i < n; i++) Fx.Add(new Fx((FxKind)r.U8(), r.Fix(), r.Fix(), r.U8()));
-        if (Fx.Count > 2000) Fx.RemoveRange(0, 1000);
+        Smoothing = !Alive || err.Length() > 48 ? Vector2.Zero : Smoothing + err;
     }
 
-    void ReadInventory(PacketReader r)
+    void ReadGhost(ref WireReader r, uint tick)
+    {
+        ushort id = r.U16();
+        if (!Room!.Ghosts.TryGetValue(id, out Ghost? g)) Room.Ghosts[id] = g = new Ghost { Id = id };
+        g.Kind = (EntKind)r.U8();
+        g.Sub = r.U8();
+        Vector2 pos = r.Spot();
+        g.PrevPos = g.Seen == 0 || Vector2.Distance(pos, g.Pos) > 64 ? pos : g.Pos;
+        g.Vel = pos - g.NextPos;
+        g.NextPos = pos;
+        if (g.Seen == 0) g.Pos = pos;
+        g.Flags = (EntFlags)r.U16();
+        g.Anim = r.U8();
+        float hp = r.Fraction();
+        if (g.Seen != 0 && hp < g.Hp - 0.002f) g.HurtFlash = 0.08f;
+        g.Hp = hp;
+        g.Angle = r.U8() / 256f * MathF.Tau;
+        g.A = r.U8();
+        g.B = r.U8();
+        g.Seen = tick;
+    }
+
+    void ReadInventory(WireReader r)
     {
         Abilities = r.U8();
         Bag.Items.Clear();
@@ -300,28 +436,27 @@ public sealed class GameClient
         {
             var item = new Item { Id = r.U8(), Kind = (PickupKind)r.U8(), Sub = r.U8(), Count = r.U8() };
             int level = r.U8();
-            float condition = r.U8() / 255f;
+            float condition = r.Fraction();
             (item.Zone, item.X, item.Y, item.Rot) = ((Zone)r.U8(), r.U8(), r.U8(), r.U8());
             if (item.Kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)item.Sub, level) { Condition = condition };
             Bag.Items.Add(item);
         }
         Bag.Layout = Math.Min(r.U8(), (byte)(Inventory.Layouts - 1));
-        for (int k = 0; k < Inventory.Layouts; k++) Bag.SetLayout(k, Bag.Find(r.U8()), Bag.Find(r.U8()));
         BagVersion++;
     }
 
-    void ReadMap(PacketReader r)
+    void ReadMap(WireReader r)
     {
         int world = r.U16();
         if (!Maps.TryGetValue(world, out var map)) Maps[world] = map = new();
         for (int i = 0, n = r.U8(); i < n; i++)
         {
-            int id = r.U16(), x = r.I16(), y = r.I16(), cw = r.U8(), ch = r.U8();
+            int id = r.U16(), x = r.I8(), y = r.I8(), cw = r.U8(), ch = r.U8();
             int ring = r.U8();
             var kind = (RoomKind)r.U8();
             var theme = (Theme)r.U8();
             var exits = new ExitView[r.U8()];
-            for (int k = 0; k < exits.Length; k++) exits[k] = new ExitView((Side)r.U8(), r.I16(), r.I16(), (Ability)r.U8(), r.Bool());
+            for (int k = 0; k < exits.Length; k++) exits[k] = new ExitView((Side)r.U8(), r.I8(), r.I8(), (Ability)r.U8(), r.Bool());
             map[id] = new RoomView(id, x, y, cw, ch, ring, kind, theme, exits);
         }
     }

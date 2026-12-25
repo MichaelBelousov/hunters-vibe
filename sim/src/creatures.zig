@@ -249,7 +249,7 @@ fn voltJelly(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
             if (o.uid == e.uid or !o.isBody() or o.is(.volt_jelly)) continue;
             if (o.pos.dist(e.pos) < 54 and combat.sees(r, e.pos, o.pos)) _ = r.hurt(o, i.damage, .shock, e.ref(), .zero);
         }
-        combat.electrify(r, e.pos.add(.init(0, e.half.y + 4)), i.damage, e.ref());
+        combat.electrify(r, e.pos.add(.init(0, e.half.y + 4)), i.damage, e.ref(), 0.5);
         return enter(c, .recover, 1.8);
     }
     const t = target orelse return drift(e, i.speed);

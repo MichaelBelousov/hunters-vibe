@@ -45,7 +45,7 @@ public sealed class ENetTransport : ITransport
         if (_peer.GetConnectionStatus() == MultiplayerPeer.ConnectionStatus.Disconnected)
         {
             _closed = true;
-            _events.Enqueue(new NetEvent(NetEventKind.Disconnected, Protocol.ServerPeer, Array.Empty<byte>()));
+            _events.Enqueue(new NetEvent(NetEventKind.Disconnected, LegacyProtocol.ServerPeer, Array.Empty<byte>()));
             return;
         }
         for (int i = _peer.GetAvailablePacketCount(); i > 0; i--)

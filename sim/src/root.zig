@@ -11,6 +11,8 @@ pub const Field = @import("Field.zig");
 pub const CellSim = @import("CellSim.zig");
 pub const Rng = @import("Rng.zig");
 pub const Room = @import("Room.zig");
+pub const World = @import("World.zig");
+pub const RoomBuilder = @import("RoomBuilder.zig");
 pub const combat = @import("combat.zig");
 pub const gadgets = @import("gadgets.zig");
 pub const command = @import("command.zig");
@@ -35,4 +37,5 @@ test {
     _ = math;
     _ = @import("room_test.zig");
     _ = @import("golden_test.zig");
+    _ = @import("world_test.zig");
 }

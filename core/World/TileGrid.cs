@@ -43,16 +43,13 @@ public static class Mats
     public static bool Has(Mat m, MatFlags f) => (Table[(int)m].Flags & f) != 0;
 }
 
-public sealed class TileGrid
+public sealed partial class TileGrid
 {
     public const int Tile = 8;
     public const int MaxLevel = 8;
 
     public readonly int W, H;
     public readonly Cell[] Cells;
-    readonly float[] _wear;
-    readonly bool[] _dirtyFlag;
-    readonly List<int> _dirty = new();
     static readonly Cell Outside = new() { Mat = Mat.Bedrock };
 
     public TileGrid(int w, int h)
@@ -60,13 +57,8 @@ public sealed class TileGrid
         W = w;
         H = h;
         Cells = new Cell[w * h];
-        _wear = new float[w * h];
-        _dirtyFlag = new bool[w * h];
     }
 
-    /// Tiles worn through by damage since the owner last cleared the list.
-    public readonly List<(int Index, Mat Was)> Broken = new();
-    public IReadOnlyList<int> Dirty => _dirty;
     public bool In(int x, int y) => (uint)x < (uint)W && (uint)y < (uint)H;
     public int Idx(int x, int y) => y * W + x;
 
@@ -89,72 +81,4 @@ public sealed class TileGrid
 
     public bool Solid(int x, int y) => Mats.Has(At(x, y).Mat, MatFlags.Solid);
     public bool Open(int x, int y) => In(x, y) && !Solid(x, y);
-
-    public void MarkDirty(int i)
-    {
-        if (_dirtyFlag[i]) return;
-        _dirtyFlag[i] = true;
-        _dirty.Add(i);
-    }
-
-    public void ClearDirty()
-    {
-        foreach (int i in _dirty) _dirtyFlag[i] = false;
-        _dirty.Clear();
-    }
-
-    public void SetMat(int x, int y, Mat m)
-    {
-        if (!In(x, y)) return;
-        int i = Idx(x, y);
-        ref Cell c = ref Cells[i];
-        if (c.Mat == m) return;
-        c.Mat = m;
-        _wear[i] = 0;
-        if (Mats.Has(m, MatFlags.Solid))
-        {
-            c.Fluid = Fluid.None;
-            c.Level = 0;
-        }
-        MarkDirty(i);
-    }
-
-    public void SetFluid(int x, int y, Fluid f, int level)
-    {
-        if (!In(x, y)) return;
-        int i = Idx(x, y);
-        ref Cell c = ref Cells[i];
-        byte l = (byte)Math.Clamp(level, 0, MaxLevel);
-        Fluid nf = l == 0 ? Fluid.None : f;
-        if (c.Fluid == nf && c.Level == l) return;
-        c.Fluid = nf;
-        c.Level = l;
-        MarkDirty(i);
-    }
-
-    public void SetFire(int x, int y, int fire)
-    {
-        if (!In(x, y)) return;
-        int i = Idx(x, y);
-        ref Cell c = ref Cells[i];
-        bool was = c.Fire > 0;
-        c.Fire = (byte)Math.Clamp(fire, 0, 255);
-        if (was != c.Fire > 0) MarkDirty(i);
-    }
-
-    /// Accumulates wear and returns true when the tile gives way.
-    public bool Damage(int x, int y, float amount)
-    {
-        if (!In(x, y)) return false;
-        int i = Idx(x, y);
-        Mat m = Cells[i].Mat;
-        if (!Mats.Has(m, MatFlags.Solid)) return false;
-        float tough = Mats.Info(m).Toughness;
-        if (float.IsPositiveInfinity(tough)) return false;
-        _wear[i] += amount;
-        if (_wear[i] < tough) return false;
-        SetMat(x, y, Mat.Empty);
-        Broken.Add((i, m));
-        return true;
-    }
 }

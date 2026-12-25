@@ -61,6 +61,8 @@ pub const Player = struct {
     scoped: bool = false,
     kills: u32 = 0,
     breath: f32 = 1,
+    /// Seconds since last losing health.
+    unhurt: f32 = 0,
     fire_anim: f32 = 0,
     last_hit_by: Ref = .none,
     /// Set when the client's copy of the bag is out of date.
@@ -221,7 +223,6 @@ pub const Ent = struct {
             },
             .shot => |s| {
                 l.anim = @intFromBool(s.stuck or s.fuse >= 0);
-                l.a = @intFromFloat(@mod(e.angle / std.math.tau, 1) * 255);
             },
             .pickup => |k| {
                 l.a = k.item;
@@ -287,7 +288,7 @@ pub const Notice = extern struct {
     item: u8 = 0,
     level: u8 = 0,
 
-    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_room_for_layout, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged };
+    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged };
 };
 
 pub const Event = extern struct {

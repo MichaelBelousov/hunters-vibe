@@ -17,6 +17,7 @@ pub const max_charged = 700;
 const max_queue = max_charged * 4 + 1;
 
 steps: u32 = 0,
+pool: Pool = .{},
 /// Where water boiled, lava set or ice melted since the owner last cleared it.
 steam: [max_steam][2]i16 = undefined,
 steam_len: usize = 0,
@@ -32,14 +33,28 @@ pub fn step(s: *CellSim, f: *Field, rng: *Rng) u32 {
     while (y >= 0) : (y -= 1) {
         var k: i32 = 0;
         while (k < f.w) : (k += 1) {
+            if (@mod(k, stretch) == 0 and k + stretch <= f.w and isIdle(f, if (left_first) k else f.w - k - stretch, y)) {
+                k += stretch - 1;
+                continue;
+            }
             const x = if (left_first) k else f.w - 1 - k;
             const c = f.cells[f.index(x, y)];
             if (c.fire > 0) s.burn(f, rng, x, y, c);
             if (c.fluid == .none or (c.fluid == .lava and s.steps & 3 != 0)) continue;
-            moves += if (s.react(f, x, y, c)) 1 else flow(f, x, y, left_first);
+            moves += if (s.react(f, x, y, c)) 1 else s.flow(f, x, y, left_first);
         }
     }
     return moves;
+}
+
+/// Tiles looked at together to skip those where nothing flows or burns.
+const stretch = 16;
+
+fn isIdle(f: *const Field, x: i32, y: i32) bool {
+    const busy: u32 = @bitCast([4]u8{ 0, 0xff, 0, 0xff });
+    const first: [*]const [4]u8 = @ptrCast(&f.cells[f.index(x, y)]);
+    const some: @Vector(stretch, u32) = @bitCast(first[0..stretch].*);
+    return @reduce(.Or, some) & busy == 0;
 }
 
 fn accepts(f: *const Field, x: i32, y: i32, fluid: Fluid) bool {
@@ -47,7 +62,7 @@ fn accepts(f: *const Field, x: i32, y: i32, fluid: Fluid) bool {
     return !c.mat.flags().solid and (c.fluid == .none or c.fluid == fluid) and c.level < Field.max_level;
 }
 
-fn flow(f: *Field, x: i32, y: i32, left_first: bool) u32 {
+fn flow(s: *CellSim, f: *Field, x: i32, y: i32, left_first: bool) u32 {
     const c = f.at(x, y);
     var level: i32 = c.level;
     var moved: i32 = 0;
@@ -71,12 +86,38 @@ fn flow(f: *Field, x: i32, y: i32, left_first: bool) u32 {
         f.setFluid(x, y, c.fluid, level);
         moved += n;
     }
-    if (moved == 0 and level > 1 and !accepts(f, x, y + 1, c.fluid)) {
+    if (moved == 0 and level > 1 and !accepts(f, x, y + 1, c.fluid) and s.pool.lowest(f, x, y, c.fluid) <= level - 2) {
         const first: i32 = if (left_first) -1 else 1;
         if (even(f, x, y, first, level) or even(f, x, y, -first, level)) return 1;
     }
     return @intCast(moved);
 }
+
+/// The stretch of a row that a fluid can spread over. Most of a settled pool asks about the same one.
+const Pool = struct {
+    revision: u32 = 0,
+    fluid: Fluid = .none,
+    y: i32 = 0,
+    x0: i32 = 0,
+    x1: i32 = -1,
+    low: i32 = 0,
+
+    /// The lowest level anywhere in the pool that holds this cell.
+    fn lowest(p: *Pool, f: *const Field, x: i32, y: i32, fluid: Fluid) i32 {
+        if (p.revision == f.revision and p.fluid == fluid and p.y == y and x >= p.x0 and x <= p.x1) return p.low;
+        p.* = .{ .revision = f.revision, .fluid = fluid, .y = y, .x0 = x, .x1 = x, .low = f.at(x, y).level };
+        while (p.holds(f, p.x0 - 1)) p.x0 -= 1;
+        while (p.holds(f, p.x1 + 1)) p.x1 += 1;
+        return p.low;
+    }
+
+    fn holds(p: *Pool, f: *const Field, x: i32) bool {
+        const c = f.at(x, p.y);
+        if (c.mat.flags().solid or (c.fluid != p.fluid and c.fluid != .none)) return false;
+        p.low = @min(p.low, c.level);
+        return true;
+    }
+};
 
 /// Evens out long shallow slopes by sending one unit along the row to the first cell at least two levels lower.
 fn even(f: *Field, x: i32, y: i32, dir: i32, level: i32) bool {

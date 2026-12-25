@@ -436,8 +436,8 @@ fn arcs(r: *Room, from: Vec2, range: f32, base_damage: f32, owner: Ref, jumps: u
     }
 }
 
-/// Energises whatever water or metal is around a point, and everyone touching it.
-pub fn electrify(r: *Room, at: Vec2, base_damage: f32, owner: Ref) void {
+/// Energises whatever water or metal is around a point, and everyone touching it. The owner takes `backlash` of the damage.
+pub fn electrify(r: *Room, at: Vec2, base_damage: f32, owner: Ref, backlash: f32) void {
     const field = &r.field;
     const cells = &r.charge;
     const cx = grid.truncTile(at.x);
@@ -468,7 +468,7 @@ pub fn electrify(r: *Room, at: Vec2, base_damage: f32, owner: Ref) void {
     }
     for (r.ents()) |*e| {
         if (e.dead or !e.isBody()) continue;
-        if (touches(r, e)) _ = r.hurt(e, if (e.uid == owner.uid) damage * 0.5 else damage, .shock, owner, .zero);
+        if (touches(r, e)) _ = r.hurt(e, if (e.uid == owner.uid) damage * backlash else damage, .shock, owner, .zero);
     }
 }
 
@@ -492,11 +492,6 @@ pub fn usePlayer(r: *Room, e: *Ent, now: Buttons, prev: Buttons, aim: Vec2) void
     p.scoped = false;
     p.fire_anim = @max(0, p.fire_anim - dt);
     const pressed = now.since(prev);
-    for ([2]bool{ pressed.swap_l, pressed.swap_r }, 0..) |swap, h| {
-        if (!swap or !p.bag.cycle(@intCast(h))) continue;
-        Room.refresh(e, p);
-        p.bag_changed = true;
-    }
     if (pressed.heal) if (p.bag.first(.medkit, 0)) |i| r.useItem(e, i.uid);
     if (pressed.detonate) detonateAll(r, e);
 
@@ -567,9 +562,7 @@ pub const Grip = struct {
         if (was > 0.25 and g.w.condition <= 0.25) g.r.notify(g.e, .nearly_broken, .weapon, t, g.w.level);
         if (g.w.condition > 0) return;
         g.p.bag.remove(g.uid);
-        if (g.p.bag.first(.weapon, @backingInt(defs.WeaponType.sidearm))) |spare| {
-            if (spare.place.zone == .pack) _ = g.p.bag.toggle(spare.uid);
-        }
+        g.p.bag.rearm();
         Room.refresh(g.e, g.p);
         g.p.bag_changed = true;
         g.r.notify(g.e, .broke, .weapon, t, g.w.level);
@@ -646,7 +639,7 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
             w.spin = @min(1, w.spin + 0.16);
             w.cooldown = w.info().cooldown * rate * (1.9 - w.spin);
             slash(r, e, aim, 30, 2.1, damage, .shock, 40, 2);
-            electrify(r, e.pos.add(aim.scale(22)), damage * 0.6, me);
+            electrify(r, e.pos.add(aim.scale(22)), damage * 0.6, me, 0);
         },
         .missiles => {
             _ = shoot(r, me, .missile, muzzle, aim.add(.init(0, -0.25)).scale(130), damage, .blast, .{ .life = 2.6 });
@@ -699,7 +692,7 @@ fn useLightning(r: *Room, me: Ref, big: bool, muzzle: Vec2, aim: Vec2, damage: f
     }
     if (first) |e| {
         arcs(r, muzzle, 95, damage, me, if (big) 4 else 2, e);
-        return electrify(r, e.pos.add(.init(0, e.half.y)), damage * 0.7, me);
+        return electrify(r, e.pos.add(.init(0, e.half.y)), damage * 0.7, me, 0.5);
     }
     const hit = traceTiles(r, muzzle, aim, if (big) 150 else 110);
     var end = hit.pos;
@@ -710,7 +703,7 @@ fn useLightning(r: *Room, me: Ref, big: bool, muzzle: Vec2, aim: Vec2, damage: f
         break;
     }
     r.emit(.arc, muzzle, end, 0);
-    electrify(r, end, damage, me);
+    electrify(r, end, damage, me, 0.5);
 }
 
 /// Tap to throw, hold to set them all off.

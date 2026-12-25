@@ -109,7 +109,7 @@ public sealed partial class RoomSim
                 Add(new Ent { Kind = EntKind.Terminal, Half = th, Pos = At(th) });
                 break;
             case SpawnKind.Portal:
-                Vector2 ph = PortalHalf;
+                Vector2 ph = Interact.PortalHalf;
                 Add(new PropEnt { Kind = EntKind.Portal, Half = ph, Pos = At(ph) });
                 break;
             case SpawnKind.Generator:
