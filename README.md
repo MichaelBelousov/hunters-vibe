@@ -15,6 +15,12 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
     ./dev edit                     # open the editor
     ./dev test                     # all suites in parallel
     ./dev shots                    # render staged screenshots to shots/ (needs xvfb)
+    ./dev export                   # Windows and macOS zips in export/
+    ./dev smoke                    # check those zips, and run the Windows one in Wine (needs wine, xvfb)
+
+Exporting needs the Godot 4.4.1 .NET export templates. Exports are release builds, so they have no cheat console. The macOS
+app is not notarized: after unzipping it, run `xattr -dr com.apple.quarantine "Bounty Hunters.app"` once. There is no web
+export, because Godot 4.4 cannot export C# projects to the web and browsers cannot use the game's UDP networking.
 
 ## Controls
 
@@ -101,11 +107,12 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 
 ## Layout
 
-- `sim/` Zig rules shared by every side: tile grid queries, collision and player movement. `core/Core.csproj` builds it into a
-  native library that `core/Native/SimLib.cs` calls. A recorded hash is checked from both languages, so if movement is
-  changed on purpose, update it in `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
-- `server/` Zig server that imports `sim/` directly. Early: players join, move and see each other in one fixed arena, and
-  the game client cannot connect to it yet. `./dev zig-server [address:port]` runs it, `zig build bench` measures it
+- `sim/` Zig rules: tiles, movement, fluids and fire, inventory, weapons, creatures and the boss. `core/Core.csproj` builds
+  it into a native library that `core/Native/` calls. A recorded movement hash is checked from both languages, so if
+  movement is changed on purpose, update it in `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
+- `server/` Zig server that imports `sim/` directly and decides everything that happens in a room. Early: every room is the
+  same arena, since world generation is still C# only, and the game client cannot connect to it yet.
+  `./dev zig-server [address:port]` runs it, `zig build bench` measures it
 - `core/` plain C# with no Godot reference: world generation, simulation, protocol, server, client prediction, art baking
 - `src/` Godot side: ENet transport, input, rendering, UI
 - `tests/core/` rules and networking over a simulated lossy link; `tests/engine/` real server and clients over ENet,
@@ -113,3 +120,6 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 
 Art is geometry baked to pixels on first use (`core/Art/Voxel.cs`); every sprite is a method in `core/Art/Models.cs`.
 Weapon numbers and creature stats are tables in `core/Sim/Defs.cs`.
+
+The game still runs the C# rooms in `core/Sim`, so until its server is replaced the room rules exist twice. Change both:
+`tests/core/RoomParityTest.cs` plays them side by side and fails on the first bit that differs, naming the tick and field.

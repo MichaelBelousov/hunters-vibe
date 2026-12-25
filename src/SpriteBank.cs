@@ -25,7 +25,7 @@ public static class SpriteBank
 
     public static Pic Player(int color, int anim, float time)
     {
-        int f = anim == 1 ? (int)(time * 12) % 6 : anim == 0 ? (int)(time * 1.6f) % 2 : 0;
+        int f = anim is 1 or 6 ? (int)(time * 12) % 6 : anim == 0 ? (int)(time * 1.6f) % 2 : 0;
         return Get((0, color, anim, f), () => Models.Player(color, anim, f));
     }
 

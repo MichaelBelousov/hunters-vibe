@@ -12,9 +12,9 @@ namespace Bounty.Core.Native;
 /// The Zig rules library, built from sim/ by Core.csproj. Struct layouts here must match sim/src.
 static unsafe class SimLib
 {
-    const string Lib = "bounty_sim";
+    internal const string Lib = "bounty_sim";
 
-    readonly struct GridView
+    internal readonly struct GridView
     {
         readonly Cell* _cells;
         readonly int _w, _h;
@@ -33,6 +33,25 @@ static unsafe class SimLib
     [DllImport(Lib)] static extern uint bh_body_move(GridView g, Vector2* pos, Vector2* vel, Vector2* half, float dt, bool grounded, bool drop);
     [DllImport(Lib)] static extern bool bh_body_overlaps(GridView g, Vector2* pos, Vector2* half);
 
+    [DllImport(Lib), SuppressGCTransition] static extern float bh_sin(float x);
+    [DllImport(Lib), SuppressGCTransition] static extern float bh_cos(float x);
+    [DllImport(Lib), SuppressGCTransition] static extern float bh_atan2(float y, float x);
+
+    internal readonly record struct WeaponRow(byte Hands, DamageType Type, WeaponType Base, float Damage, float Cooldown, int Mag, float Reload, float Life);
+
+    internal struct SpeciesRow
+    {
+        public bool Hostile, Flies;
+        public Ingredient Drop;
+        public byte DropMax;
+        public float Hp, HalfW, HalfH, Speed, Damage, Sight;
+        fixed float _resist[(int)DamageType.Cold + 1];
+        public readonly float Resist(DamageType t) => _resist[(int)t];
+    }
+
+    [DllImport(Lib)] static extern uint bh_weapon(uint i, WeaponRow* row);
+    [DllImport(Lib)] static extern uint bh_species(uint i, SpeciesRow* row);
+
     static SimLib()
     {
         Assembly self = typeof(SimLib).Assembly;
@@ -43,6 +62,30 @@ static unsafe class SimLib
         ulong mine = (uint)sizeof(MoveState) | (ulong)(uint)sizeof(InputFrame) << 16 | (ulong)(uint)sizeof(Cell) << 32 | (ulong)(uint)sizeof(Gate) << 48;
         ulong theirs = bh_layout();
         if (mine != theirs) throw new InvalidOperationException($"{Lib} has struct layout {theirs:x}, expected {mine:x}: rebuild sim/");
+    }
+
+    /// Runs the static constructor, which finds and checks the library.
+    public static void Load() { }
+
+    public static float Sin(float x) => bh_sin(x);
+    public static float Cos(float x) => bh_cos(x);
+    public static float Atan2(float y, float x) => bh_atan2(y, x);
+
+    public static int WeaponCount => (int)bh_weapon(uint.MaxValue, null);
+    public static int SpeciesCount => (int)bh_species(uint.MaxValue, null);
+
+    public static WeaponRow Weapon(int i)
+    {
+        WeaponRow row;
+        bh_weapon((uint)i, &row);
+        return row;
+    }
+
+    public static SpeciesRow Creature(int i)
+    {
+        SpeciesRow row;
+        bh_species((uint)i, &row);
+        return row;
     }
 
     public static MatFlags Flags(Mat m) => (MatFlags)bh_mat_flags((byte)m);

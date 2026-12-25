@@ -56,15 +56,14 @@ public partial class Hud : Control
         this.Text(new Vector2(103, 15), $"{MathF.Ceiling(_c.Hp)}", Ui.Ink);
         if (_c.Breath < 0.999f && _c.Alive)
         {
-            var at = new Vector2(195, 206);
-            Meter(at, new Vector2(90, 4), _c.Breath, _c.Breath < 0.3f ? Ui.Bad : new Color(0.45f, 0.8f, 1));
-            this.Text(new Vector2(240, 203), _c.Breath > 0 ? "BREATH" : "DROWNING", _c.Breath < 0.3f ? Ui.Bad : Ui.Ink, HorizontalAlignment.Center);
+            Meter(new Vector2(8, 17), new Vector2(90, 4), _c.Breath, _c.Breath < 0.3f ? Ui.Bad : new Color(0.45f, 0.8f, 1));
+            this.Text(new Vector2(103, 24), _c.Breath > 0 ? "BREATH" : "DROWNING", _c.Breath < 0.3f ? Ui.Bad : Ui.Ink);
         }
         for (int a = 1; a <= 3; a++)
         {
             bool have = PlayerMove.Has(_c.Abilities, (Ability)a);
             Color col = SpriteBank.Col(Models.GateRamp((Ability)a).C[3]);
-            var at = new Vector2(8 + (a - 1) * 11, 19);
+            var at = new Vector2(8 + (a - 1) * 11, 25);
             DrawRect(new Rect2(at, new Vector2(8, 8)), have ? col : new Color(0.05f, 0.05f, 0.08f, 0.8f));
             DrawRect(new Rect2(at, new Vector2(8, 8)), new Color(col, have ? 1 : 0.35f), false);
         }
@@ -78,12 +77,12 @@ public partial class Hud : Control
         for (int a = (int)Ability.RedKey; a <= (int)Ability.WhiteKey; a++)
         {
             if (!PlayerMove.Has(_c.Abilities, (Ability)a)) continue;
-            DrawTexture(SpriteBank.Pickup(PickupKind.Ability, a).Tex, new Vector2(kx, 15));
+            DrawTexture(SpriteBank.Pickup(PickupKind.Ability, a).Tex, new Vector2(kx, 21));
             kx += 17;
         }
         int kits = _c.Bag.Count(PickupKind.Medkit, 0);
-        DrawTexture(SpriteBank.Pickup(PickupKind.Medkit, 0).Tex, new Vector2(4, 28), new Color(1, 1, 1, kits > 0 ? 1 : 0.35f));
-        this.Text(new Vector2(22, 40), kits > 0 ? $"{kits} [H]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
+        DrawTexture(SpriteBank.Pickup(PickupKind.Medkit, 0).Tex, new Vector2(4, 34), new Color(1, 1, 1, kits > 0 ? 1 : 0.35f));
+        this.Text(new Vector2(22, 46), kits > 0 ? $"{kits} [H]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
 
         if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), false);
         this.Text(new Vector2(472, 70), $"RING {Math.Min(_c.Room.Ring + 1, 4)}/4", Ui.Dim, HorizontalAlignment.Right);

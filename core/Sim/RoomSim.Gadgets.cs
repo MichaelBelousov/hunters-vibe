@@ -225,7 +225,7 @@ public sealed partial class RoomSim
         bool wall = Grid.At(hit.X, hit.Y).Mat == Mat.Energy;
         ChipTile(hit.X, hit.Y, wall ? 0 : s.Damage * 0.4f, s.Type);
         float speed = MathF.Min(560, s.Vel.Length() * (wall ? 1.25f : 1.03f));
-        Vector2 dir = Vector2.Normalize(Vector2.Reflect(s.Vel, hit.Normal));
+        Vector2 dir = SimMath.Normalize(SimMath.Reflect(s.Vel, hit.Normal));
         s.Damage *= wall ? 1.5f : 1.2f;
         s.Pos = hit.Pos + hit.Normal;
         Ent? mark = null;
@@ -239,7 +239,7 @@ public sealed partial class RoomSim
             best = len;
             mark = e;
         }
-        if (mark != null) dir = Vector2.Normalize(mark.Pos - s.Pos);
+        if (mark != null) dir = SimMath.Normalize(mark.Pos - s.Pos);
         s.Vel = dir * speed;
         Emit(FxKind.Spark, s.Pos);
     }
@@ -258,7 +258,7 @@ public sealed partial class RoomSim
             return;
         }
         s.Pos = hit.Pos + hit.Normal * 1.5f;
-        s.Vel = Vector2.Reflect(s.Vel, hit.Normal) * 0.45f;
+        s.Vel = SimMath.Reflect(s.Vel, hit.Normal) * 0.45f;
         if (hit.Normal.Y < -0.5f && s.Fuse < 0) s.Fuse = FuseSeconds;
     }
 }

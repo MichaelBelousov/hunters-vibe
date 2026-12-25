@@ -233,7 +233,7 @@ public sealed partial class RoomSim
         foreach (PlayerEnt pl in Players)
         {
             Vector2 d = pl.Pos - p.Pos;
-            if (pl != p.DroppedBy && d.LengthSquared() < 44 * 44 && pl.Bag.HasRoom(p.What, p.Item)) p.Vel += Vector2.Normalize(d) * 40;
+            if (pl != p.DroppedBy && d.LengthSquared() < 44 * 44 && pl.Bag.HasRoom(p.What, p.Item)) p.Vel += SimMath.Normalize(d) * 40;
         }
     }
 
@@ -300,7 +300,7 @@ public sealed partial class RoomSim
         {
             case PlayerEnt p:
                 if (p.M.Dashing) return 0;
-                mul = PlayerResist[(int)type] * MathF.Pow(0.92f, p.Modules[(int)Module.Plating]);
+                mul = PlayerResist[(int)type] * SimMath.Pow(0.92f, p.Modules[(int)Module.Plating]);
                 if (type == DamageType.Fire && p.Has(Ability.ThermalShell)) return 0;
                 if (source != null) p.LastHitBy = source;
                 break;
@@ -431,7 +431,7 @@ public sealed partial class RoomSim
                 {
                     Vector2 d = o.Pos - e.Pos - new Vector2(0, 8);
                     if (o.Dead || d.Length() > 46) continue;
-                    Vector2 push = Vector2.Normalize(d + new Vector2(0.01f, 0)) * 330;
+                    Vector2 push = SimMath.Normalize(d + new Vector2(0.01f, 0)) * 330;
                     if (o is PlayerEnt pl) pl.M.Vel = push;
                     else if (o is CreatureEnt or ShotEnt { Stuck: false }) o.Vel = push;
                 }
@@ -439,7 +439,7 @@ public sealed partial class RoomSim
             case Flora.ShardBloom:
                 Drop(PickupKind.Ingredient, (int)Ingredient.Crystal, 1, e.Pos);
                 for (int i = 0; i < 6; i++)
-                    Shoot(source ?? e, ShotKind.IceShard, e.Pos, new Vector2(MathF.Cos(i * 0.6f + 3.3f), MathF.Sin(i * 0.6f + 3.3f)) * 200, 8, DamageType.Kinetic, 0.6f);
+                    Shoot(source ?? e, ShotKind.IceShard, e.Pos, SimMath.Polar(i * 0.6f + 3.3f) * 200, 8, DamageType.Kinetic, 0.6f);
                 break;
         }
     }

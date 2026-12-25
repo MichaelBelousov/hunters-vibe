@@ -35,6 +35,22 @@ pub const Mat = enum(u8) {
             _ => .{ .solid = true },
         };
     }
+
+    /// Damage it takes to break, or null if nothing can.
+    pub fn toughness(m: Mat) ?f32 {
+        return switch (m) {
+            .rock => 60,
+            .dirt => 24,
+            .ice => 30,
+            .crystal => 45,
+            .obsidian => 110,
+            .moss => 14,
+            .glass => 8,
+            .flesh => 26,
+            .energy => 90,
+            else => null,
+        };
+    }
 };
 
 pub const MatFlags = packed struct(u32) {
@@ -62,6 +78,15 @@ const max_tile = 1 << 20;
 
 pub fn tileOf(v: f32) i32 {
     return clampTile(@floor(v / tile));
+}
+
+/// The tile a position truncates to. Differs from tileOf only left of and above the room.
+pub fn truncTile(v: f32) i32 {
+    return clampTile(v / tile);
+}
+
+pub fn center(x: i32, y: i32) Vec2 {
+    return .init((@as(f32, @floatFromInt(x)) + 0.5) * tile, (@as(f32, @floatFromInt(y)) + 0.5) * tile);
 }
 
 pub fn clampTile(v: f32) i32 {

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Checks the zips made by ./dev export: contents of both, then a Windows server and client talking to each other in Wine.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+# Outside the project: a Wine prefix links to /, which the C# build would try to scan.
+out="${XDG_CACHE_HOME:-$HOME/.cache}/bounty-hunters-smoke"
+port="${1:-27990}"
+fail() { echo "FAIL: $1"; exit 1; }
+
+mkdir -p "$out"
+for z in windows macos; do
+  [ -f "export/BountyHunters-$z.zip" ] || fail "no $z zip, run ./dev export first"
+  unzip -Z1 "export/BountyHunters-$z.zip" >"$out/$z.txt" || fail "$z zip is damaged"
+done
+has() { grep -q "$2" "$out/$1.txt" || fail "$1 zip lacks $2"; }
+for f in BountyHunters.exe BountyHunters.pck windows_x86_64/BountyHunters.dll windows_x86_64/Bounty.Core.dll windows_x86_64/bounty_sim.dll windows_x86_64/coreclr.dll; do has windows "$f"; done
+for cpu in x86_64 arm64; do
+  for f in BountyHunters.dll Bounty.Core.dll libbounty_sim.dylib libcoreclr.dylib; do has macos "macos_$cpu/$f"; done
+done
+has macos _CodeSignature/CodeResources
+echo "ok: contents"
+
+game="$out/windows"
+mkdir -p "$game"
+unzip -qo "export/BountyHunters-windows.zip" -d "$game"
+export WINEPREFIX="$out/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mshtml=" LIBGL_ALWAYS_SOFTWARE=1
+[ -f "$WINEPREFIX/system.reg" ] || WINEDLLOVERRIDES="mscoree,mshtml=" xvfb-run -a wineboot -i >/dev/null 2>&1
+
+display=""
+for n in $(seq 90 120); do [ -e "/tmp/.X11-unix/X$n" ] || { display=":$n"; break; }; done
+[ -n "$display" ] || fail "no free X display"
+Xvfb "$display" -screen 0 1440x810x24 >/dev/null 2>&1 & x=$!
+export DISPLAY="$display"
+trap 'wineserver -k; kill $x 2>/dev/null' EXIT
+
+cd "$game"
+timeout 80 wine BountyHunters.console.exe --headless -- --server --port "$port" --seed 5 >"$out/server.log" 2>&1 &
+for _ in $(seq 60); do grep -q "server on port" "$out/server.log" && break; sleep 0.5; done
+grep -q "server on port" "$out/server.log" || { tail -20 "$out/server.log"; fail "Windows server did not start"; }
+echo "ok: Windows server starts"
+
+timeout 60 wine BountyHunters.console.exe --audio-driver Dummy --rendering-driver opengl3 -- --join "127.0.0.1:$port" --name SMOKE >"$out/client.log" 2>&1 & client=$!
+for _ in $(seq 60); do grep -q "SMOKE" "$out/server.log" && break; sleep 0.5; done
+grep -q "SMOKE" "$out/server.log" || { tail -20 "$out/client.log"; fail "Windows client did not join"; }
+sleep 6
+kill -0 "$client" 2>/dev/null || { tail -20 "$out/client.log"; fail "Windows client quit after joining"; }
+grep -E "Exception|SCRIPT ERROR" "$out/server.log" "$out/client.log" && fail "errors in the logs"
+if command -v ffmpeg >/dev/null; then ffmpeg -y -loglevel error -f x11grab -video_size 1440x810 -i "$DISPLAY" -frames:v 1 "$out/client.png"; fi
+echo "ok: Windows client joins and keeps running (picture: $out/client.png)"
+echo "macOS: only the contents were checked, it needs a Mac to run"

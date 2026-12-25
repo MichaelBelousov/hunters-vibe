@@ -4,18 +4,19 @@ Exact weapon numbers live in `core/Sim/Defs.cs`; if this file disagrees, the cod
 
 ## Biomes
 
-Ring 1 is the outer ring where you start, ring 3 surrounds the core. Bases and living tunnels come in patches in any ring;
-the other biomes fill the rest. Portal, security, vault, generator and core rooms are always bases.
+Any biome can appear in any ring, and you can start in any of them. Bases and living tunnels come in patches; the others are
+mixed room by room. Security, vault, generator and core rooms are always bases. Portal halls keep a metal floor but take
+on the look of their biome.
 
-| Biome | Rings | Terrain and hazards | Creatures, most common first | Main plant |
+| Biome | Share of rooms | Terrain and hazards | Creatures, most common first | Main plant |
 | --- | --- | --- | --- | --- |
-| Cavern | 1, 2, 3 | Rock and dirt hills, some crystal, dry or flooded pits | Skitter, burrower, mosshorn, bulwark | Glow cap |
-| Fungal | 1 | Most surfaces covered in flammable moss, small pools | Mosshorn, skitter, volt jelly, burrower | Glow cap |
-| Flooded | 1, 2 | Deep water, some moss, ladders | Volt jelly, skitter, bulwark | Glow cap |
-| Ice | 2 | Slippery, meltable ice, the most crystal, water pits | Rimewing, stalker, bulwark, mosshorn | Frost lily |
-| Magma | 3 | Lava pits and pools, obsidian, ladders | Emberback, burrower, stalker | Fire bulb |
-| Base | any | Unbreakable conductive hull, ladders, glass tanks of water or lava, most lamps and crates | Sentry, skitter, stalker (more in deeper rings) | Shard bloom |
-| Living | any | Veined flesh tunnels, small pools. Cut walls heal after 10 to 16 seconds and anger phages | Phage, burrower, skitter | Bladder |
+| Base | 20% | Unbreakable conductive hull, ladders, glass tanks of water or lava, most lamps and crates | Sentry, skitter, stalker (more in deeper rings) | Shard bloom |
+| Cavern | 18% | Rock and dirt hills, some crystal, dry or flooded pits | Skitter, burrower, mosshorn, bulwark | Glow cap |
+| Living | 16% | Veined flesh tunnels, small pools. Cut walls heal after 10 to 16 seconds and anger phages | Phage, burrower, skitter | Bladder |
+| Fungal | 14% | Most surfaces covered in flammable moss, small pools | Mosshorn, skitter, volt jelly, burrower | Glow cap |
+| Ice | 12% | Slippery, meltable ice, the most crystal, water pits | Rimewing, stalker, bulwark, mosshorn | Frost lily |
+| Flooded | 11% | Deep water, some moss, ladders | Volt jelly, skitter, bulwark | Glow cap |
+| Magma | 9% | Lava pits and pools, obsidian, ladders | Emberback, burrower, stalker | Fire bulb |
 
 Shoal eels appear in any room with enough deep water. Cavern, fungal, ice and living rooms are climbed mostly by hills.
 

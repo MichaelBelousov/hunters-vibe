@@ -472,6 +472,8 @@ public partial class WorldView : Node2D
             MoveState m = _c.Move;
             anim = m.Dashing ? 3 : m.Climb ? 5 : !m.Ground ? (m.Wall != 0 ? 4 : 2) : MathF.Abs(m.Vel.X) > 12 ? 1 : 0;
         }
+        float vx = self ? _c.Move.Vel.X : g.Vel.X;
+        if (anim == 1 && vx != 0 && vx < 0 != left) anim = 6;
         Color mod = Flash(g);
         if (anim == 5) t = p.Y * 0.04f;
         if (anim == 3)

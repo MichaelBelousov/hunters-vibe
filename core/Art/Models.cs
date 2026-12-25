@@ -23,21 +23,22 @@ public static class Models
         return (hip + foot) / 2 + n * h * dir;
     }
 
-    /// anim follows PlayerEnt.Anim: 0 idle, 1 run, 2 air, 3 dash, 4 wall.
+    /// anim follows PlayerEnt.Anim: 0 idle, 1 run, 2 air, 3 dash, 4 wall, 5 climb. 6 is walking backwards.
     public static Sprite Player(int color, int anim, int frame)
     {
         var armor = new Ramp(PlayerHues[color % PlayerHues.Length], 0.55f, 0.48f);
         var v = new Voxels(28, 28, 16);
         float ph = frame / 6f * MathF.Tau;
-        float bob = anim == 1 ? MathF.Abs(MathF.Sin(ph)) * -1.2f : anim == 0 && frame % 2 == 1 ? 0.5f : 0;
-        float lean = anim switch { 1 => 1.2f, 3 => 3, 4 => -1, _ => 0 };
+        float bob = anim is 1 or 6 ? MathF.Abs(MathF.Sin(ph)) * -1.2f : anim == 0 && frame % 2 == 1 ? 0.5f : 0;
+        float lean = anim switch { 1 => 1.2f, 6 => -1.2f, 3 => 3, 4 => -1, _ => 0 };
         for (int i = 0; i < 2; i++)
         {
-            float p = ph + i * MathF.PI, z = i == 0 ? 5 : 10;
+            float p = (anim == 6 ? -ph : ph) + i * MathF.PI, z = i == 0 ? 5 : 10;
             var hip = new Vector2(13.5f, 17 + bob);
             Vector2 foot = anim switch
             {
                 1 => new Vector2(13.5f + MathF.Cos(p) * 5.5f, 25.5f - MathF.Max(0, -MathF.Sin(p)) * 4),
+                6 => new Vector2(13f + MathF.Cos(p) * 4.5f, 25.5f - MathF.Max(0, MathF.Sin(p)) * 2.8f),
                 2 => new Vector2(12f + i * 5, 23.5f - i * 2.5f),
                 3 => new Vector2(6f + i * 2, 21.5f + i * 2.5f),
                 4 => new Vector2(17f - i * 1, 21f + i * 4),

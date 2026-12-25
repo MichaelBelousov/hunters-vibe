@@ -2,6 +2,10 @@
 const sim = @import("sim");
 const Vec2 = sim.Vec2;
 
+comptime {
+    _ = @import("room_api.zig");
+}
+
 /// Struct sizes, so a caller built against another layout can refuse to start.
 export fn bh_layout() u64 {
     return @as(u64, @sizeOf(sim.MoveState)) | @as(u64, @sizeOf(sim.Input)) << 16 |

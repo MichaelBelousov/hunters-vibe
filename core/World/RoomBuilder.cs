@@ -487,7 +487,8 @@ public sealed class RoomBuilder
     void PortalHall()
     {
         const int floor = FloorRow + CellH, reach = 87, rise = 57, gallery = 45;
-        Fill(0, 0, _g.W - 1, _g.H - 1, Mat.Hull);
+        Fill(0, 0, _g.W - 1, _g.H - 1, Built ? Mat.Hull : Alive ? Mat.Flesh : Mat.Rock);
+        Fill(0, floor, _g.W - 1, floor + 1, Mat.Hull);
         Border();
         for (int x = PortalMid - reach; x < PortalMid + reach; x++)
         {
@@ -525,6 +526,8 @@ public sealed class RoomBuilder
             }
             else Hatch(ox, oy);
         }
+        if (_room.Theme == Theme.Fungal) Skin(Mat.Moss, 0.75f);
+        if (_room.Theme == Theme.Ice) Skin(Mat.Ice, 0.8f);
         _layout.Hub = TilePos(PortalMid - 9, floor - 4);
     }
 

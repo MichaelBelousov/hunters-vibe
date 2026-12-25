@@ -18,7 +18,7 @@ public struct InputFrame
     public ushort Aim;
 
     public readonly float AimAngle => Aim * (MathF.Tau / 65536f);
-    public readonly Vector2 AimDir => new(MathF.Cos(AimAngle), MathF.Sin(AimAngle));
+    public readonly Vector2 AimDir => SimMath.Polar(AimAngle);
     public static ushort PackAngle(float a) => (ushort)(int)MathF.Round((a / MathF.Tau - MathF.Floor(a / MathF.Tau)) * 65536f);
 }
 

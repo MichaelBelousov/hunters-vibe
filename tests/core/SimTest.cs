@@ -975,4 +975,17 @@ public class SimTest
         AssertFloat(room.Hurt(b, 5000, DamageType.Kinetic, p, Vector2.Zero)).IsGreater(0);
         AssertBool(host.BossDead).IsTrue();
     }
+
+    [TestCase]
+    public void SwappingWithAMissileLeavesNobodyWithoutAHealthNumber()
+    {
+        var a = new Arena(WeaponType.Swapper);
+        CreatureEnt foe = a.Beast(Species.Mosshorn, 300);
+        ShotEnt missile = a.Room.Shoot(foe, ShotKind.Missile, new Vector2(120, Floor * 8 - 30), new Vector2(50, 0), 40, DamageType.Blast);
+        a.Room.Flush();
+        AssertThat(a.Room.SwapPlaces(a.P, missile)).IsTrue();
+        for (int i = 0; i < 200; i++) a.Room.Tick();
+        AssertThat(missile.Dead).IsTrue();
+        AssertThat(float.IsFinite(a.P.Hp) && float.IsFinite(foe.Hp)).IsTrue();
+    }
 }

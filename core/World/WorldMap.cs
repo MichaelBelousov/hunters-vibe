@@ -317,7 +317,7 @@ public sealed class WorldMap
         var room = new RoomNode
         {
             Id = Rooms.Count, X = x, Y = y, CW = cw, CH = ch, Ring = ring, Kind = kind,
-            Theme = PickTheme(x, y, ring, kind),
+            Theme = PickTheme(x, y, kind),
             Reward = kind switch { RoomKind.Vault => (Ability)(ring + 1), RoomKind.Security => KeyOf(ring), _ => Ability.None },
         };
         Rooms.Add(room);
@@ -328,18 +328,23 @@ public sealed class WorldMap
 
     public static Ability KeyOf(int ring) => (Ability)((int)Ability.RedKey + ring);
 
-    Theme PickTheme(int x, int y, int ring, RoomKind kind)
+    static readonly (Theme Theme, float Weight)[] Biomes =
     {
-        if (kind is not (RoomKind.Normal or RoomKind.Cache)) return Theme.Base;
-        if (Noise.Value(Seed ^ 0xBA5E, x / 2.2f, y / 2.2f) > 0.56f) return Theme.Base;
-        if (Noise.Value(Seed ^ 0x7E1A, x / 2.6f, y / 2.6f) > 0.6f) return Theme.Living;
-        float r = _rng.Float();
-        return ring switch
+        (Theme.Cavern, 28), (Theme.Fungal, 22), (Theme.Flooded, 18), (Theme.Ice, 18), (Theme.Magma, 14),
+    };
+
+    Theme PickTheme(int x, int y, RoomKind kind)
+    {
+        if (kind is not (RoomKind.Normal or RoomKind.Cache or RoomKind.Portal)) return Theme.Base;
+        if (Noise.Value(Seed ^ 0xBA5E, x / 2.2f, y / 2.2f) > 0.7f) return Theme.Base;
+        if (Noise.Value(Seed ^ 0x7E1A, x / 2.6f, y / 2.6f) > 0.7f) return Theme.Living;
+        float r = _rng.Range(0f, Biomes.Sum(b => b.Weight));
+        foreach (var (theme, weight) in Biomes)
         {
-            0 => r < 0.4f ? Theme.Cavern : r < 0.75f ? Theme.Fungal : Theme.Flooded,
-            1 => r < 0.5f ? Theme.Ice : r < 0.8f ? Theme.Flooded : Theme.Cavern,
-            _ => r < 0.75f ? Theme.Magma : Theme.Cavern,
-        };
+            if (r < weight) return theme;
+            r -= weight;
+        }
+        return Theme.Cavern;
     }
 
     public ((int X, int Y) Portal, (int X, int Y) Vault, (int X, int Y) Key)? Targets(int ring) =>

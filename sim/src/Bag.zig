@@ -1,0 +1,476 @@
+//! What a player carries, in three grids: two hand cells, a body-shaped grid for worn gear, and a pack.
+const std = @import("std");
+const defs = @import("defs.zig");
+const Ability = @import("body.zig").Ability;
+const WeaponType = defs.WeaponType;
+
+const Bag = @This();
+
+pub const PickupKind = enum(u8) { weapon, ability, ingredient, module, medkit };
+pub const Zone = enum(u8) { hands, body, pack };
+pub const layouts = 4;
+/// Every item fills at least one of the 90 cells.
+pub const max_items = 90;
+
+pub const Weapon = struct {
+    type: WeaponType = .none,
+    level: i32 = 1,
+    mag: i32 = 0,
+    /// 1 is new, 0 is broken.
+    condition: f32 = 1,
+    reload: f32 = 0,
+    cooldown: f32 = 0,
+    heat: f32 = 0,
+    hold: f32 = 0,
+    spin: f32 = 0,
+    focus: f32 = 0,
+    focus_id: u16 = 0,
+    overheated: bool = false,
+    held: bool = false,
+
+    pub fn info(w: Weapon) defs.WeaponInfo {
+        return w.type.info();
+    }
+
+    pub fn big(w: Weapon) bool {
+        return w.info().hands == 2;
+    }
+};
+
+pub const Place = struct { zone: Zone = .pack, x: u8 = 0, y: u8 = 0, rot: u2 = 0 };
+
+pub const Item = struct {
+    /// Never reused within a bag, unlike the id clients see.
+    uid: u32 = 0,
+    id: u8 = 0,
+    kind: PickupKind,
+    sub: u8,
+    count: i32 = 1,
+    place: Place = .{},
+    /// Out of the way while things are rearranged around it.
+    lifted: bool = false,
+    /// Only meaningful for weapons.
+    weapon: Weapon = .{},
+
+    pub fn is(i: *const Item, kind: PickupKind, sub: u8) bool {
+        return i.kind == kind and i.sub == sub;
+    }
+
+    pub fn level(i: *const Item) i32 {
+        return if (i.kind == .weapon) i.weapon.level else 1;
+    }
+
+    pub fn condition(i: *const Item) f32 {
+        return if (i.kind == .weapon) i.weapon.condition else 1;
+    }
+};
+
+buf: [max_items]Item = undefined,
+len: usize = 0,
+next_uid: u32 = 1,
+/// The layout in use. It always is whatever the hands hold, so rearranging them edits it.
+layout: u8 = 0,
+/// Uids of what the other layouts put in each hand. Weapons that have since been lost leave their place empty.
+saved: [layouts][2]u32 = @splat(@splat(0)),
+
+pub fn items(b: *Bag) []Item {
+    return b.buf[0..b.len];
+}
+
+pub fn view(b: *const Bag) []const Item {
+    return b.buf[0..b.len];
+}
+
+pub fn stack(kind: PickupKind) i32 {
+    return switch (kind) {
+        .ingredient => 10,
+        .medkit => 3,
+        else => 1,
+    };
+}
+
+pub fn isKey(kind: PickupKind, sub: u8) bool {
+    return kind == .ability and sub >= @backingInt(Ability.red_key);
+}
+
+pub fn isGear(kind: PickupKind, sub: u8) bool {
+    return kind == .module or (kind == .ability and !isKey(kind, sub));
+}
+
+/// Never dropped, by choice or by death.
+pub fn isBound(kind: PickupKind, sub: u8) bool {
+    return (kind == .weapon and sub == @backingInt(WeaponType.sidearm)) or (kind == .ability and !isKey(kind, sub));
+}
+
+const Shape = []const []const u8;
+
+fn shapeOf(kind: PickupKind, sub: u8) Shape {
+    const one: Shape = &.{"X"};
+    return switch (kind) {
+        .weapon => if (@as(WeaponType, @fromBackingInt(@intCast(sub))).info().hands == 2) &.{"XX"} else one,
+        .ability => switch (@as(Ability, @fromBackingInt(@intCast(sub)))) {
+            .phase_dash => &.{ "X", "X" },
+            .grav_boots => &.{"X..X"},
+            .thermal_shell => &.{ "XX", "XX" },
+            else => one,
+        },
+        .module => switch (@as(defs.Module, @fromBackingInt(@intCast(sub)))) {
+            .vital => &.{ "XXX", ".X." },
+            .overclock => &.{ "X", "X" },
+            .capacitor => &.{ "XX", "XX" },
+            .plating => &.{ "XX", "XX", "XX" },
+            .servo => &.{ "X", "X", "X" },
+            .loader => &.{ "XX", "X." },
+        },
+        else => one,
+    };
+}
+
+const body_shape: Shape = &.{ "..XX..", "..XX..", "XXXXXX", "XXXXXX", "X.XX.X", "X.XX.X", ".XXXX.", ".X..X.", ".X..X." };
+
+pub fn size(z: Zone) struct { w: u8, h: u8 } {
+    return switch (z) {
+        .hands => .{ .w = 2, .h = 1 },
+        .body => .{ .w = 6, .h = 9 },
+        .pack => .{ .w = 8, .h = 7 },
+    };
+}
+
+/// One bit per cell of a zone.
+const Mask = u64;
+
+fn bit(z: Zone, x: usize, y: usize) Mask {
+    return @as(Mask, 1) << @intCast(y * size(z).w + x);
+}
+
+/// The largest shape covers six cells.
+const max_cells = 6;
+
+/// Yields the grid cells a shape covers when placed, in the order the shape is written.
+const Cells = struct {
+    shape: Shape,
+    at: Place,
+    i: usize = 0,
+
+    fn next(c: *Cells) ?[2]usize {
+        const w = c.shape[0].len;
+        const h = c.shape.len;
+        while (c.i < w * h) {
+            const x = c.i % w;
+            const y = c.i / w;
+            c.i += 1;
+            if (c.shape[y][x] != 'X') continue;
+            // Quarter turns clockwise about the top left corner.
+            const cx, const cy = switch (c.at.rot) {
+                0 => .{ x, y },
+                1 => .{ h - 1 - y, x },
+                2 => .{ w - 1 - x, h - 1 - y },
+                3 => .{ y, w - 1 - x },
+            };
+            return .{ c.at.x + cx, c.at.y + cy };
+        }
+        return null;
+    }
+};
+
+/// Cells an item would cover, or null if it does not fit the grid there at all.
+pub fn cover(kind: PickupKind, sub: u8, at: Place) ?Mask {
+    const allowed = switch (at.zone) {
+        .hands => kind == .weapon,
+        .body => isGear(kind, sub),
+        .pack => true,
+    };
+    if (!allowed) return null;
+    const s = size(at.zone);
+    var mask: Mask = 0;
+    var cells: Cells = .{ .shape = shapeOf(kind, sub), .at = at };
+    while (cells.next()) |c| {
+        if (c[0] >= s.w or c[1] >= s.h or (at.zone == .body and body_shape[c[1]][c[0]] != 'X')) return null;
+        mask |= bit(at.zone, c[0], c[1]);
+    }
+    return mask;
+}
+
+fn covered(i: *const Item, z: Zone) Mask {
+    if (i.lifted or i.place.zone != z) return 0;
+    return cover(i.kind, i.sub, i.place) orelse 0;
+}
+
+/// Cells of a zone taken by anything but the item with this uid.
+fn taken(b: *const Bag, z: Zone, except: u32) Mask {
+    var mask: Mask = 0;
+    for (b.view()) |*i| {
+        if (i.uid != except) mask |= covered(i, z);
+    }
+    return mask;
+}
+
+/// First free place, trying unrotated ones first.
+fn spot(b: *const Bag, i: *const Item, z: Zone) ?Place {
+    const used = b.taken(z, i.uid);
+    const s = size(z);
+    for (0..4) |rot| for (0..s.h) |y| for (0..s.w) |x| {
+        const at: Place = .{ .zone = z, .x = @intCast(x), .y = @intCast(y), .rot = @intCast(rot) };
+        const mask = cover(i.kind, i.sub, at) orelse continue;
+        if (mask & used == 0) return at;
+    };
+    return null;
+}
+
+fn anySpot(b: *const Bag, i: *const Item) ?Place {
+    if (i.kind == .weapon) return b.spot(i, .hands) orelse b.spot(i, .pack);
+    if (isGear(i.kind, i.sub)) return b.spot(i, .body) orelse b.spot(i, .pack);
+    return b.spot(i, .pack);
+}
+
+pub fn find(b: *Bag, id: u8) ?*Item {
+    for (b.items()) |*i| {
+        if (i.id == id) return i;
+    }
+    return null;
+}
+
+pub fn byUid(b: *Bag, uid: u32) ?*Item {
+    if (uid == 0) return null;
+    for (b.items()) |*i| {
+        if (i.uid == uid) return i;
+    }
+    return null;
+}
+
+pub fn first(b: *Bag, kind: PickupKind, sub: u8) ?*Item {
+    for (b.items()) |*i| {
+        if (i.is(kind, sub)) return i;
+    }
+    return null;
+}
+
+/// What a hand holds. Both hands hold the same two-handed weapon.
+pub fn hand(b: *Bag, x: u1) ?*Item {
+    for (b.items()) |*i| {
+        if (covered(i, .hands) & bit(.hands, x, 0) != 0) return i;
+    }
+    return null;
+}
+
+pub fn carries(b: *const Bag, kind: PickupKind, sub: u8) bool {
+    return b.total(kind, sub) > 0;
+}
+
+pub fn total(b: *const Bag, kind: PickupKind, sub: u8) i32 {
+    var n: i32 = 0;
+    for (b.view()) |*i| {
+        if (i.is(kind, sub)) n += i.count;
+    }
+    return n;
+}
+
+pub fn worn(b: *const Bag, kind: PickupKind, sub: u8) u8 {
+    var n: u8 = 0;
+    for (b.view()) |*i| {
+        if (i.place.zone == .body and i.is(kind, sub)) n += 1;
+    }
+    return n;
+}
+
+pub fn hasRoom(b: *const Bag, kind: PickupKind, sub: u8) bool {
+    for (b.view()) |*i| {
+        if (i.is(kind, sub) and i.count < stack(kind)) return true;
+    }
+    return b.anySpot(&.{ .kind = kind, .sub = sub }) != null;
+}
+
+/// Stores as many as fit, topping up stacks first and equipping what it can. Returns how many were left over.
+pub fn add(b: *Bag, kind: PickupKind, sub: u8, count: i32, level: i32, condition: f32) i32 {
+    var left = count;
+    for (b.items()) |*i| {
+        if (!i.is(kind, sub)) continue;
+        const n = @min(left, stack(kind) - i.count);
+        i.count += n;
+        left -= n;
+    }
+    for (b.len..max_items) |_| {
+        if (left <= 0) break;
+        var item: Item = .{ .kind = kind, .sub = sub, .count = @min(left, stack(kind)) };
+        item.place = b.anySpot(&item) orelse break;
+        if (kind == .weapon) {
+            const t: WeaponType = @fromBackingInt(@intCast(sub));
+            item.weapon = .{ .type = t, .level = level, .mag = t.info().mag, .condition = condition };
+        }
+        item.id = for (1..256) |id| {
+            if (b.find(@intCast(id)) == null) break @intCast(id);
+        } else unreachable;
+        item.uid = b.next_uid;
+        b.next_uid += 1;
+        b.buf[b.len] = item;
+        b.len += 1;
+        left -= item.count;
+    }
+    return left;
+}
+
+pub fn remove(b: *Bag, uid: u32) void {
+    for (b.items(), 0..) |*i, k| {
+        if (i.uid != uid) continue;
+        std.mem.copyForwards(Item, b.buf[k .. b.len - 1], b.buf[k + 1 .. b.len]);
+        b.len -= 1;
+        return;
+    }
+}
+
+/// Takes from the smallest stacks first.
+pub fn spend(b: *Bag, kind: PickupKind, sub: u8, count: i32) bool {
+    if (b.total(kind, sub) < count) return false;
+    var left = count;
+    for (0..max_items) |_| {
+        if (left <= 0) break;
+        var least: ?*Item = null;
+        for (b.items()) |*i| {
+            if (i.is(kind, sub) and (least == null or i.count < least.?.count)) least = i;
+        }
+        const i = least orelse break;
+        const n = @min(left, i.count);
+        i.count -= n;
+        left -= n;
+        if (i.count == 0) b.remove(i.uid);
+    }
+    return true;
+}
+
+/// Moves an item. Whatever was there goes to the spot it came from, or else into the pack; if that fails nothing moves.
+pub fn move(b: *Bag, uid: u32, to: Place) bool {
+    const item = b.byUid(uid) orelse return false;
+    if (cover(item.kind, item.sub, to) == null) return false;
+    // Displaced items are handled in the order the moved item's cells meet them, which is row by row in its own shape.
+    var in_way: [max_cells]u32 = undefined;
+    var n: usize = 0;
+    var cells: Cells = .{ .shape = shapeOf(item.kind, item.sub), .at = to };
+    while (cells.next()) |c| {
+        const cell = bit(to.zone, c[0], c[1]);
+        for (b.items()) |*o| {
+            if (o.uid == uid or covered(o, to.zone) & cell == 0) continue;
+            if (std.mem.findScalar(u32, in_way[0..n], o.uid) == null) {
+                in_way[n] = o.uid;
+                n += 1;
+            }
+            break;
+        }
+    }
+    if (n == 1) {
+        const o = b.byUid(in_way[0]).?;
+        if (o.is(item.kind, item.sub) and o.count < stack(item.kind)) {
+            const k = @min(item.count, stack(item.kind) - o.count);
+            o.count += k;
+            item.count -= k;
+            if (item.count == 0) b.remove(uid);
+            return true;
+        }
+    }
+    const before = b.*;
+    const old = item.place;
+    item.place = to;
+    for (in_way[0..n]) |o| b.byUid(o).?.lifted = true;
+    for (in_way[0..n]) |u| {
+        const o = b.byUid(u).?;
+        const back: Place = .{ .zone = old.zone, .x = old.x, .y = old.y, .rot = o.place.rot };
+        o.place = if (b.fits(o, back)) back else b.spot(o, .pack) orelse {
+            b.* = before;
+            return false;
+        };
+        o.lifted = false;
+    }
+    return true;
+}
+
+fn fits(b: *const Bag, i: *const Item, at: Place) bool {
+    const mask = cover(i.kind, i.sub, at) orelse return false;
+    return mask & b.taken(at.zone, i.uid) == 0;
+}
+
+/// Hand to pack or back, body to pack or back.
+pub fn toggle(b: *Bag, uid: u32) bool {
+    const item = b.byUid(uid) orelse return false;
+    const home: Zone = if (item.kind == .weapon) .hands else .body;
+    if (home == .body and !isGear(item.kind, item.sub)) return false;
+    const goal: Zone = if (item.place.zone == home) .pack else home;
+    if (b.spot(item, goal)) |at| return b.move(uid, at);
+    return goal == .hands and b.move(uid, .{ .zone = .hands });
+}
+
+/// Swaps the next carried weapon into a hand, skipping any that would leave no room for the old one.
+pub fn cycle(b: *Bag, h: u1) bool {
+    var all: [max_items]u32 = undefined;
+    var n: usize = 0;
+    var cur: ?usize = null;
+    const held = if (b.hand(h)) |i| i.uid else 0;
+    for (b.view()) |*i| {
+        if (i.kind != .weapon) continue;
+        if (i.uid == held) cur = n;
+        all[n] = i.uid;
+        n += 1;
+    }
+    for (0..n) |k| {
+        const next = b.byUid(all[((if (cur) |c| c + 1 else 0) + k) % n]).?;
+        if (next.place.zone != .pack) continue;
+        if (b.move(next.uid, .{ .zone = .hands, .x = if (next.weapon.big()) 0 else h })) return true;
+    }
+    return false;
+}
+
+/// Uid of what a layout puts in a hand, or 0.
+pub fn inLayout(b: *Bag, layout: u8, h: u1) u32 {
+    const i = if (layout == b.layout) b.hand(h) else b.byUid(b.saved[layout][h]);
+    return if (i) |item| item.uid else 0;
+}
+
+/// Switches both hands to another layout. Weapons put away take the places of those drawn when they fit there.
+pub fn select(b: *Bag, layout: u8) bool {
+    if (layout >= layouts) return false;
+    if (layout == b.layout) return true;
+    const before = b.*;
+    const draw = [2]u32{ b.inLayout(layout, 0), b.inLayout(layout, 1) };
+    const held = [2]u32{ b.inLayout(b.layout, 0), b.inLayout(b.layout, 1) };
+
+    var freed: [2]Place = undefined;
+    var freed_len: usize = 0;
+    for (draw, 0..) |uid, k| {
+        const i = b.byUid(uid) orelse continue;
+        if ((k == 1 and uid == draw[0]) or i.place.zone != .pack) continue;
+        freed[freed_len] = .{ .x = i.place.x, .y = i.place.y };
+        freed_len += 1;
+    }
+    var away: [2]u32 = undefined;
+    var away_len: usize = 0;
+    for (held, 0..) |uid, k| {
+        const i = b.byUid(uid) orelse continue;
+        if ((k == 1 and uid == held[0]) or uid == draw[0] or uid == draw[1]) continue;
+        i.lifted = true;
+        away[away_len] = uid;
+        away_len += 1;
+    }
+    for ([2]u1{ 1, 0 }) |h| {
+        if (b.byUid(draw[h])) |i| i.place = .{ .zone = .hands, .x = if (i.weapon.big()) 0 else h };
+    }
+    for (away[0..away_len]) |uid| {
+        const i = b.byUid(uid).?;
+        i.place = for (freed[0..freed_len]) |at| {
+            if (b.fits(i, at)) break at;
+        } else b.spot(i, .pack) orelse {
+            b.* = before;
+            return false;
+        };
+        i.lifted = false;
+    }
+    b.saved[b.layout] = held;
+    b.layout = layout;
+    return true;
+}
+
+/// The next layout in a direction that holds anything, or the current one.
+pub fn nextLayout(b: *Bag, forward: bool) u8 {
+    for (1..layouts) |k| {
+        const n: u8 = @intCast((b.layout + if (forward) k else layouts - k) % layouts);
+        if (b.inLayout(n, 0) != 0 or b.inLayout(n, 1) != 0) return n;
+    }
+    return b.layout;
+}

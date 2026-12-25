@@ -1,10 +1,13 @@
 using System.Numerics;
+using Bounty.Core.Sim;
 
 namespace Bounty.Core;
 
 public sealed class Rng
 {
     ulong _s;
+
+    internal ulong State => _s;
 
     public Rng(ulong seed) => _s = Mix(seed + 0x9E3779B97F4A7C15UL);
 
@@ -30,11 +33,7 @@ public sealed class Rng
     public bool Chance(float p) => Float() < p;
     public int Sign() => Chance(0.5f) ? 1 : -1;
     public T Pick<T>(IReadOnlyList<T> items) => items[Range(0, items.Count)];
-    public Vector2 Dir()
-    {
-        float a = Range(0f, MathF.Tau);
-        return new Vector2(MathF.Cos(a), MathF.Sin(a));
-    }
+    public Vector2 Dir() => SimMath.Polar(Range(0f, MathF.Tau));
 
     public void Shuffle<T>(IList<T> items)
     {

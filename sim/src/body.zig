@@ -22,7 +22,7 @@ pub const Gate = extern struct {
     x1: f32,
     y1: f32,
 
-    fn overlaps(g: Gate, p: Vec2, half: Vec2) bool {
+    pub fn overlaps(g: Gate, p: Vec2, half: Vec2) bool {
         return p.x + half.x > g.x0 and p.x - half.x < g.x1 and p.y + half.y > g.y0 and p.y - half.y < g.y1;
     }
 };

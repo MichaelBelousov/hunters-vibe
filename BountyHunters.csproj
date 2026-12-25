@@ -12,7 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="core/**;tools/**" />
-    <Compile Remove="tests/**" Condition="'$(IncludeTests)' != 'true'" />
+    <Compile Remove="tests/**;gdunit4_testadapter*/**" Condition="'$(IncludeTests)' != 'true'" />
     <ProjectReference Include="core/Core.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(IncludeTests)' == 'true'">

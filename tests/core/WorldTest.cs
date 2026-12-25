@@ -47,6 +47,15 @@ public class WorldTest
     }
 
     [TestCase]
+    public void AnyBiomeCanBeTheStartAndAppearInAnyRing()
+    {
+        int all = Enum.GetValues<Theme>().Length;
+        AssertInt(Maps.Select(m => m.Start.Theme).Distinct().Count()).IsEqual(all);
+        for (int ring = 0; ring < WorldMap.RingCount; ring++)
+            AssertInt(Maps.SelectMany(m => m.Rooms).Where(r => r.Ring == ring && r.Kind == RoomKind.Normal).Select(r => r.Theme).Distinct().Count()).IsEqual(all);
+    }
+
+    [TestCase]
     public void EveryWorldCanBeWon()
     {
         for (ulong seed = 0; seed < 1500; seed++)

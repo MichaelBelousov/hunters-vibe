@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     defer udp.socket.close(io);
     var source: std.Random.IoSource = .{ .io = io };
     var server: Server = try .init(init.gpa, capacity, source.interface());
-    defer server.deinit(init.gpa);
+    defer server.deinit();
     std.log.info("listening on {f}", .{udp.socket.address});
 
     var data: [batch * protocol.max_packet]u8 = undefined;

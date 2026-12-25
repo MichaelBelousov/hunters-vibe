@@ -102,7 +102,7 @@ public sealed partial class RoomSim
         return Add(new ShotEnt
         {
             Kind = EntKind.Shot, Sub = (byte)k, Pos = at, Vel = vel, Half = new Vector2(h, h), Owner = owner, Damage = dmg, Type = type,
-            Life = life, Gravity = gravity, Angle = MathF.Atan2(vel.Y, vel.X), Hp = 1,
+            Life = life, Gravity = gravity, Angle = SimMath.Atan2(vel.Y, vel.X), Hp = 1,
         });
     }
 
@@ -157,11 +157,11 @@ public sealed partial class RoomSim
         }
         s.Vel.Y += s.Gravity * Dt;
         if (wet) s.Vel *= s.Shot is ShotKind.Bullet or ShotKind.Pellet or ShotKind.Disc ? 0.93f : 0.98f;
-        s.Angle = MathF.Atan2(s.Vel.Y, s.Vel.X);
+        s.Angle = SimMath.Atan2(s.Vel.Y, s.Vel.X);
 
         float dist = s.Vel.Length() * Dt;
         if (dist < 0.001f) return;
-        Vector2 dir = Vector2.Normalize(s.Vel);
+        Vector2 dir = SimMath.Normalize(s.Vel);
         TraceHit hit = Trace(s.Pos, dir, dist, e => Shootable(e, s.Owner) && !(s.Shot is ShotKind.Bomb or ShotKind.Mine || (s.Shot == ShotKind.Grenade && s.Alt)) || HitsOrdnance(s, e) || LightsGrenade(s, e), s.Half.X);
         if (hit.Ent == null && !hit.Tile)
         {
@@ -272,11 +272,11 @@ public sealed partial class RoomSim
         }
         float speed = s.Vel.Length();
         speed = MathF.Min(s.Shot == ShotKind.Seeker ? 130 : 260, speed + 260 * Dt);
-        Vector2 dir = Vector2.Normalize(s.Vel);
+        Vector2 dir = SimMath.Normalize(s.Vel);
         if (s.Target != null && s.Age > 0.12f)
         {
-            Vector2 want = Vector2.Normalize(s.Target.Pos - s.Pos + new Vector2(0.01f, 0));
-            dir = Vector2.Normalize(Vector2.Lerp(dir, want, s.Shot == ShotKind.Seeker ? 0.045f : 0.13f));
+            Vector2 want = SimMath.Normalize(s.Target.Pos - s.Pos + new Vector2(0.01f, 0));
+            dir = SimMath.Normalize(SimMath.Lerp(dir, want, s.Shot == ShotKind.Seeker ? 0.045f : 0.13f));
         }
         s.Vel = dir * speed;
     }
@@ -342,7 +342,7 @@ public sealed partial class RoomSim
                 continue;
             }
             Vector2 away = e.Pos - at + new Vector2(0, -6);
-            Vector2 knock = away.LengthSquared() < 0.01f ? new Vector2(0, -1) : Vector2.Normalize(away);
+            Vector2 knock = away.LengthSquared() < 0.01f ? new Vector2(0, -1) : SimMath.Normalize(away);
             if (e is PickupEnt { Floating: false } p) p.Vel += knock * 120 * fall;
             float self = e == source ? 0.35f : 1;
             Hurt(e, dmg * fall * self, DamageType.Blast, source, knock * 260 * fall);
@@ -508,13 +508,13 @@ public sealed partial class RoomSim
         if (w.Cooldown > 0 || w.Reload > 0) return;
         if (w.Info.Mag > 0 && w.Mag <= 0) return;
 
-        float dmg = Power(p, w), rate = MathF.Pow(0.9f, p.Modules[(int)Module.Overclock]);
+        float dmg = Power(p, w), rate = SimMath.Pow(0.9f, p.Modules[(int)Module.Overclock]);
         w.Cooldown = w.Info.Cooldown * rate;
-        float angle = MathF.Atan2(aim.Y, aim.X);
+        float angle = SimMath.Atan2(aim.Y, aim.X);
         Vector2 Spread(float s)
         {
             float a = angle + Rng.Range(-s, s);
-            return new Vector2(MathF.Cos(a), MathF.Sin(a));
+            return SimMath.Polar(a);
         }
 
         switch (w.Kind)
@@ -591,7 +591,7 @@ public sealed partial class RoomSim
                 break;
             case WeaponType.Ricochet:
                 for (int i = w.Big ? -1 : 0; i <= (w.Big ? 1 : 0); i++)
-                    Shoot(p, ShotKind.Disc, muzzle, Vector2.Transform(aim, Matrix3x2.CreateRotation(i * 0.14f)) * 330, dmg, DamageType.Kinetic, 4);
+                    Shoot(p, ShotKind.Disc, muzzle, SimMath.Rotate(aim, i * 0.14f) * 330, dmg, DamageType.Kinetic, 4);
                 break;
             case WeaponType.WallGun:
                 Shoot(p, ShotKind.WallSeed, muzzle, aim * 420, 0, DamageType.Energy, 0.4f).Alt = w.Big;
@@ -629,7 +629,7 @@ public sealed partial class RoomSim
     static void Spend(PlayerEnt p, Weapon w)
     {
         if (w.Info.Mag == 0) return;
-        if (--w.Mag <= 0) w.Reload = w.Info.Reload * MathF.Pow(0.85f, p.Modules[(int)Module.Loader]);
+        if (--w.Mag <= 0) w.Reload = w.Info.Reload * SimMath.Pow(0.85f, p.Modules[(int)Module.Loader]);
     }
 
     void UseBombs(PlayerEnt p, Weapon w, bool held, bool release, Vector2 aim)
@@ -713,8 +713,8 @@ public sealed partial class RoomSim
             {
                 st.Reveal = 1;
                 Provoke(st, owner);
-                Vector2 n = Vector2.Normalize(h.Pos - st.Pos + new Vector2(0.01f, -2));
-                dir = Vector2.Normalize(Vector2.Reflect(dir, n));
+                Vector2 n = SimMath.Normalize(h.Pos - st.Pos + new Vector2(0.01f, -2));
+                dir = SimMath.Normalize(SimMath.Reflect(dir, n));
                 from = st.Pos + dir * (st.Half.X + 6);
                 continue;
             }
@@ -728,7 +728,7 @@ public sealed partial class RoomSim
             Mat m = Grid.At(h.X, h.Y).Mat;
             if (Mats.Has(m, MatFlags.Reflective))
             {
-                dir = Vector2.Reflect(dir, h.Normal);
+                dir = SimMath.Reflect(dir, h.Normal);
                 from = h.Pos + h.Normal * 0.5f;
                 Emit(FxKind.Spark, from);
                 continue;
@@ -752,7 +752,7 @@ public sealed partial class RoomSim
     void Slash(PlayerEnt p, Vector2 aim, float reach, float arc, float dmg, DamageType type, float knock, int style)
     {
         Emit(FxKind.Slash, p.Pos + new Vector2(0, -2), aim * reach, style);
-        float cos = MathF.Cos(arc);
+        float cos = SimMath.Cos(arc);
         foreach (Ent e in Ents.ToArray())
         {
             Vector2 d = e.Pos - p.Pos;

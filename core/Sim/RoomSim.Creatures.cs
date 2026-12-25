@@ -124,11 +124,11 @@ public sealed partial class RoomSim
         Vector2 d = goal - c.Pos;
         float len = d.Length();
         Vector2 want = len < 3 ? Vector2.Zero : d / len * MathF.Min(speed, len * 3);
-        c.Vel = Vector2.Lerp(c.Vel, want, gain);
+        c.Vel = SimMath.Lerp(c.Vel, want, gain);
     }
 
     void Drift(CreatureEnt c, float speed) =>
-        Hover(c, c.Home + new Vector2(MathF.Sin(c.Age * 0.5f + c.Id) * 40, MathF.Sin(c.Age * 0.9f + c.Id * 2) * 14), speed);
+        Hover(c, c.Home + new Vector2(SimMath.Sin(c.Age * 0.5f + c.Id) * 40, SimMath.Sin(c.Age * 0.9f + c.Id * 2) * 14), speed);
 
     /// Touch damage against the current target and any player.
     bool Bite(CreatureEnt c, float dmg, DamageType type, float knock, float cool = 0.7f)
@@ -297,7 +297,7 @@ public sealed partial class RoomSim
             case AiState.Windup:
                 c.Vel *= 0.85f;
                 if (c.T > 0) return;
-                c.Vel = Vector2.Normalize(t.Pos - c.Pos + new Vector2(0, 4)) * 250;
+                c.Vel = SimMath.Normalize(t.Pos - c.Pos + new Vector2(0, 4)) * 250;
                 (c.State, c.T) = (AiState.Attack, 0.7f);
                 return;
             case AiState.Attack:
@@ -305,13 +305,13 @@ public sealed partial class RoomSim
                 if (c.T <= 0) (c.State, c.T) = (AiState.Recover, 1.1f);
                 return;
         }
-        Hover(c, t.Pos + new Vector2(MathF.Sin(c.Age * 1.3f + c.Id) * 56, -62), i.Speed, 0.07f);
+        Hover(c, t.Pos + new Vector2(SimMath.Sin(c.Age * 1.3f + c.Id) * 56, -62), i.Speed, 0.07f);
         if (c.T > 0) return;
         if (Rng.Chance(0.5f)) (c.State, c.T) = (AiState.Windup, 0.35f);
         else
         {
             for (int k = -1; k <= 1; k++)
-                Shoot(c, ShotKind.IceShard, c.Pos, Vector2.Normalize(t.Pos - c.Pos + new Vector2(k * 24, 0)) * 190, i.Damage * 0.6f, DamageType.Cold, 1.5f);
+                Shoot(c, ShotKind.IceShard, c.Pos, SimMath.Normalize(t.Pos - c.Pos + new Vector2(k * 24, 0)) * 190, i.Damage * 0.6f, DamageType.Cold, 1.5f);
             c.T = 1.5f;
         }
     }
@@ -354,12 +354,12 @@ public sealed partial class RoomSim
         if (c.Target is not { } t) { c.State = AiState.Idle; Drift(c, i.Speed * 0.5f); return; }
         Face(c, t);
         Vector2 away = c.Pos - t.Pos;
-        away = away.LengthSquared() < 1 ? new Vector2(1, 0) : Vector2.Normalize(away);
-        Hover(c, t.Pos + new Vector2(MathF.Sign(away.X) * 96, -36 + MathF.Sin(c.Age * 2 + c.Id) * 12), i.Speed, 0.06f);
+        away = away.LengthSquared() < 1 ? new Vector2(1, 0) : SimMath.Normalize(away);
+        Hover(c, t.Pos + new Vector2(MathF.Sign(away.X) * 96, -36 + SimMath.Sin(c.Age * 2 + c.Id) * 12), i.Speed, 0.06f);
         if (c.State == AiState.Attack)
         {
             if (c.T > 0) return;
-            Vector2 aim = Vector2.Normalize(t.Pos - c.Pos);
+            Vector2 aim = SimMath.Normalize(t.Pos - c.Pos);
             Shoot(c, ShotKind.Bolt, c.Pos + aim * 8, aim * 230, i.Damage, DamageType.Energy, 1.5f);
             Emit(FxKind.Muzzle, c.Pos + aim * 8, aim);
             c.T = 0.13f;
@@ -411,7 +411,7 @@ public sealed partial class RoomSim
             if (c.Hp <= 0) Kill(c, null);
             return;
         }
-        Vector2 goal = c.Home + new Vector2(MathF.Sin(c.Age * 0.7f + c.Id) * 50, MathF.Sin(c.Age + c.Id) * 6);
+        Vector2 goal = c.Home + new Vector2(SimMath.Sin(c.Age * 0.7f + c.Id) * 50, SimMath.Sin(c.Age + c.Id) * 6);
         bool hunting = c.Target is { Wet: > 0 };
         c.State = hunting ? AiState.Attack : AiState.Idle;
         if (hunting)
@@ -436,11 +436,11 @@ public sealed partial class RoomSim
             return;
         }
         c.State = Gap(c, t) < 40 ? AiState.Attack : AiState.Chase;
-        Hover(c, t.Pos + new Vector2(MathF.Sin(c.Age * 5 + c.Id) * 12, MathF.Cos(c.Age * 4 + c.Id) * 10), i.Speed, 0.08f);
+        Hover(c, t.Pos + new Vector2(SimMath.Sin(c.Age * 5 + c.Id) * 12, SimMath.Cos(c.Age * 4 + c.Id) * 10), i.Speed, 0.08f);
         if (!Bite(c, i.Damage, DamageType.Kinetic, 30, 0.6f)) return;
         c.Hp = MathF.Min(c.MaxHp, c.Hp + 5);
         if (++c.Shots % 4 != 0) return;
-        c.Vel = Vector2.Normalize(c.Pos - t.Pos + new Vector2(0.01f, -8)) * 160;
+        c.Vel = SimMath.Normalize(c.Pos - t.Pos + new Vector2(0.01f, -8)) * 160;
         (c.State, c.T) = (AiState.Recover, 0.9f);
     }
 
@@ -504,10 +504,10 @@ public sealed partial class RoomSim
                 return;
             case BossMove.Fan:
                 if (_tick % (phase == 3 ? 16 : 24) != 0) break;
-                float a = MathF.Atan2(t.Pos.Y - b.Pos.Y, t.Pos.X - b.Pos.X);
+                float a = SimMath.Atan2(t.Pos.Y - b.Pos.Y, t.Pos.X - b.Pos.X);
                 int n = phase == 1 ? 1 : 2;
                 for (int k = -n; k <= n; k++)
-                    Shoot(b, ShotKind.Orb, b.Pos, new Vector2(MathF.Cos(a + k * 0.24f), MathF.Sin(a + k * 0.24f)) * 125, 11, DamageType.Energy, 4);
+                    Shoot(b, ShotKind.Orb, b.Pos, SimMath.Polar(a + k * 0.24f) * 125, 11, DamageType.Energy, 4);
                 break;
             case BossMove.Floor:
                 TickFloor(b);
@@ -558,7 +558,7 @@ public sealed partial class RoomSim
         for (int k = 0; k < (b.Phase == 3 ? 2 : 1); k++)
         {
             float a = BeamAngle(b.Step + k, sweep);
-            var d = new Vector2(MathF.Cos(a), MathF.Sin(a));
+            var d = SimMath.Polar(a);
             TraceHit h = Trace(b.Pos, d, 600, e => e is PlayerEnt { Dead: false, M.Dashing: false }, live ? 1 : 0);
             Emit(live ? FxKind.Beam : FxKind.Warn, b.Pos, h.Pos, 255);
             if (live && h.Ent != null) Hurt(h.Ent, 55 * Dt, DamageType.Energy, b, Vector2.Zero);

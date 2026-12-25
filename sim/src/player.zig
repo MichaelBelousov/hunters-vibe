@@ -209,6 +209,6 @@ fn axis(neg: bool, pos: bool) f32 {
     return @floatFromInt(@as(i8, @intFromBool(pos)) - @intFromBool(neg));
 }
 
-fn approach(v: f32, target: f32, by: f32) f32 {
+pub fn approach(v: f32, target: f32, by: f32) f32 {
     return if (v < target) @min(target, v + by) else @max(target, v - by);
 }

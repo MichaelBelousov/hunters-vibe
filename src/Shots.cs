@@ -50,6 +50,7 @@ public partial class Shots : Node
         var pics = new List<Pic>();
         for (int c = 0; c < 4; c++) pics.Add(SpriteBank.Player(c, 0, 0));
         for (int f = 0; f < 6; f++) pics.Add(SpriteBank.Player(0, 1, f / 12f + 0.01f));
+        for (int f = 0; f < 6; f++) pics.Add(SpriteBank.Player(0, 6, f / 12f + 0.01f));
         for (int a = 2; a < 5; a++) pics.Add(SpriteBank.Player(1, a, 0));
         for (int s = 0; s < (int)Species.Count; s++)
             foreach (int st in new[] { 0, (int)AiState.Attack }) pics.Add(SpriteBank.Creature((Species)s, st, 0.13f));
