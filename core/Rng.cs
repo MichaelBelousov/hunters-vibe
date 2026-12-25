@@ -1,13 +1,9 @@
-using System.Numerics;
-using Bounty.Core.Sim;
-
 namespace Bounty.Core;
 
+/// Randomness for pictures only.
 public sealed class Rng
 {
     ulong _s;
-
-    internal ulong State => _s;
 
     public Rng(ulong seed) => _s = Mix(seed + 0x9E3779B97F4A7C15UL);
 
@@ -30,19 +26,7 @@ public sealed class Rng
     public float Float() => (Next() >> 40) / (float)(1UL << 24);
     public float Range(float lo, float hi) => lo + (hi - lo) * Float();
     public int Range(int lo, int hiExclusive) => hiExclusive <= lo ? lo : lo + (int)(Next() % (ulong)(hiExclusive - lo));
-    public bool Chance(float p) => Float() < p;
-    public int Sign() => Chance(0.5f) ? 1 : -1;
     public T Pick<T>(IReadOnlyList<T> items) => items[Range(0, items.Count)];
-    public Vector2 Dir() => SimMath.Polar(Range(0f, MathF.Tau));
-
-    public void Shuffle<T>(IList<T> items)
-    {
-        for (int i = items.Count - 1; i > 0; i--)
-        {
-            int j = Range(0, i + 1);
-            (items[i], items[j]) = (items[j], items[i]);
-        }
-    }
 }
 
 public static class Noise

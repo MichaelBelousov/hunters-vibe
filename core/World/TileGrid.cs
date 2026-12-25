@@ -1,3 +1,5 @@
+using Bounty.Core.Native;
+
 namespace Bounty.Core.World;
 
 public enum Mat : byte { Empty, Rock, Dirt, Hull, Bedrock, Ice, Crystal, Obsidian, Moss, Glass, Platform, Flesh, Ladder, Energy }
@@ -6,8 +8,6 @@ public enum Fluid : byte { None, Water, Lava }
 
 [Flags]
 public enum MatFlags { None = 0, Solid = 1, OneWay = 2, Flammable = 4, Conductive = 8, Slippery = 16, Reflective = 32, Meltable = 64 }
-
-public readonly record struct MatInfo(MatFlags Flags, float Toughness);
 
 public struct Cell
 {
@@ -19,34 +19,14 @@ public struct Cell
 
 public static class Mats
 {
-    public const float Unbreakable = float.PositiveInfinity;
+    static readonly MatFlags[] Table = Enum.GetValues<Mat>().Select(SimLib.Flags).ToArray();
 
-    static readonly MatInfo[] Table =
-    {
-        new(MatFlags.None, 0),
-        new(MatFlags.Solid, 60),
-        new(MatFlags.Solid, 24),
-        new(MatFlags.Solid | MatFlags.Conductive, Unbreakable),
-        new(MatFlags.Solid, Unbreakable),
-        new(MatFlags.Solid | MatFlags.Slippery | MatFlags.Meltable, 30),
-        new(MatFlags.Solid | MatFlags.Reflective, 45),
-        new(MatFlags.Solid, 110),
-        new(MatFlags.Solid | MatFlags.Flammable, 14),
-        new(MatFlags.Solid, 8),
-        new(MatFlags.OneWay | MatFlags.Conductive, Unbreakable),
-        new(MatFlags.Solid, 26),
-        new(MatFlags.Conductive, Unbreakable),
-        new(MatFlags.Solid | MatFlags.Conductive | MatFlags.Reflective, 90),
-    };
-
-    public static MatInfo Info(Mat m) => Table[(int)m];
-    public static bool Has(Mat m, MatFlags f) => (Table[(int)m].Flags & f) != 0;
+    public static bool Has(Mat m, MatFlags f) => (Table[(int)m] & f) != 0;
 }
 
-public sealed partial class TileGrid
+public sealed class TileGrid
 {
     public const int Tile = 8;
-    public const int MaxLevel = 8;
 
     public readonly int W, H;
     public readonly Cell[] Cells;
@@ -80,5 +60,4 @@ public sealed partial class TileGrid
     }
 
     public bool Solid(int x, int y) => Mats.Has(At(x, y).Mat, MatFlags.Solid);
-    public bool Open(int x, int y) => In(x, y) && !Solid(x, y);
 }

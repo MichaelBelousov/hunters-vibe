@@ -14,12 +14,6 @@ public class SimLibTest
 {
     const int W = 64, H = 36;
 
-    [TestCase]
-    public void MaterialTablesAgree()
-    {
-        foreach (Mat m in Enum.GetValues<Mat>()) AssertThat(SimLib.Flags(m)).IsEqual(Mats.Info(m).Flags);
-    }
-
     /// The same script and hash as sim/src/golden_test.zig.
     [TestCase]
     public void ScriptedMovementMatchesTheRecordedHash()
@@ -60,23 +54,56 @@ public class SimLibTest
         AssertThat(hash).IsEqual(2812092174928053696UL);
     }
 
-    /// The interface shows these numbers, but the ones in sim/ are what counts.
     [TestCase]
-    public void TablesAgree()
+    public void EverythingInTheRulesHasAName()
     {
-        for (int i = 0; i < (int)WeaponType.Count; i++)
+        AssertThat((SimLib.WeaponCount, SimLib.SpeciesCount, SimLib.RecipeCount)).IsEqual(((int)WeaponType.Count, (int)Species.Count, Recipe.All.Length));
+        for (int i = 0; i < (int)WeaponType.Count; i++) AssertThat(WeaponInfo.Of((WeaponType)i).Name).IsNotEmpty();
+        for (int i = 0; i < (int)Species.Count; i++) AssertThat(SpeciesInfo.Of((Species)i).Name).IsNotEmpty();
+        foreach (var (kind, sub) in ItemInfo.All) AssertThat(SimLib.Traits(kind, sub) & ItemTraits.Exists).IsEqual(ItemTraits.Exists);
+        AssertThat(SimLib.Traits(PickupKind.Module, (int)Module.Count)).IsEqual(ItemTraits.None);
+        AssertThat(Mats.Has(Mat.Ice, MatFlags.Slippery) && !Mats.Has(Mat.Ladder, MatFlags.Solid)).IsTrue();
+    }
+
+    [TestCase]
+    public void ShapesTurnClockwise()
+    {
+        var boots = new Item { Kind = PickupKind.Ability, Sub = (byte)Ability.GravBoots };
+        AssertThat((boots.Shape(0).W, boots.Shape(0).H, boots.Shape(1).W, boots.Shape(1).H)).IsEqual(((byte)4, (byte)1, (byte)1, (byte)4));
+        var loader = new Item { Kind = PickupKind.Module, Sub = (byte)Module.Loader };
+        AssertThat((loader.Shape(0).Has(1, 1), loader.Shape(1).Has(0, 1), loader.Shape(1).Has(1, 1))).IsEqual((false, false, true));
+        AssertThat((Inventory.Layouts, Inventory.Grid(Zone.Body).Has(0, 0), Inventory.Grid(Zone.Body).Has(2, 0))).IsEqual((5, false, true));
+    }
+
+    [TestCase]
+    public void PreviewsOfMovesAndCraftsFollowTheRules()
+    {
+        Item Of(byte id, PickupKind kind, int sub, Zone zone, int x, int count = 1, float condition = 1) => new()
         {
-            WeaponInfo w = WeaponInfo.Of((WeaponType)i);
-            AssertThat(SimLib.Weapon(i)).IsEqual(new SimLib.WeaponRow((byte)w.Hands, w.Type, w.Base, w.Damage, w.Cooldown, w.Mag, w.Reload, w.Life));
-        }
-        for (int i = 0; i < (int)Species.Count; i++)
-        {
-            SpeciesInfo s = SpeciesInfo.Of((Species)i);
-            SimLib.SpeciesRow z = SimLib.Creature(i);
-            AssertThat((z.Hostile, z.Flies, z.Drop, (int)z.DropMax)).IsEqual((s.Temper == Temper.Hostile, s.Flies, s.Drop, s.DropMax));
-            AssertThat((z.Hp, z.HalfW, z.HalfH, z.Speed, z.Damage, z.Sight)).IsEqual((s.Hp, s.HalfW, s.HalfH, s.Speed, s.Damage, s.Sight));
-            for (int k = 0; k < s.Resist.Length; k++) AssertThat(z.Resist((DamageType)k)).IsEqual(s.Resist[k]);
-        }
-        AssertThat((SimLib.WeaponCount, SimLib.SpeciesCount)).IsEqual(((int)WeaponType.Count, (int)Species.Count));
+            Id = id, Kind = kind, Sub = (byte)sub, Zone = zone, X = x, Count = count,
+            Weapon = kind == PickupKind.Weapon ? new Weapon((WeaponType)sub, 1, condition) : null,
+        };
+        var bag = new Inventory();
+        AssertThat(bag.CanCraft(1)).IsFalse();
+        Item shotgun = Of(1, PickupKind.Weapon, (int)WeaponType.Shotgun, Zone.Hands, 0, 1, 0.5f);
+        bag.Items.AddRange(new[] { shotgun, Of(2, PickupKind.Ingredient, (int)Ingredient.Chitin, Zone.Pack, 0, 3) });
+        AssertThat(bag.WouldMove(shotgun, Zone.Hands, 2, 0, 0)).IsTrue();
+        AssertThat(bag.WouldMove(shotgun, Zone.Hands, 3, 0, 0)).IsFalse();
+        AssertThat(bag.WouldMove(shotgun, Zone.Body, 2, 0, 0)).IsFalse();
+        AssertThat(bag.WouldMove(shotgun, Zone.Pack, 7, 0, 0)).IsFalse();
+        AssertThat(shotgun.X).IsEqual(0);
+        AssertThat(bag.CanCraft(1)).IsFalse();
+        bag.Items.Add(Of(3, PickupKind.Ingredient, (int)Ingredient.Circuit, Zone.Pack, 1));
+        AssertThat(bag.CanCraft(1)).IsTrue();
+        bag.Layout = 1;
+        AssertThat(bag.CanCraft(1)).IsFalse();
+    }
+
+    [TestCase]
+    public void OnlyWhatIsNearCanBeUsed()
+    {
+        AssertThat(Interact.UseDistance(EntKind.Terminal, 0, new Vector2(100, 100), new Vector2(110, 100)) == 10f).IsTrue();
+        AssertThat(Interact.UseDistance(EntKind.Terminal, 0, new Vector2(100, 100), new Vector2(130, 100)) == null).IsTrue();
+        AssertThat(Interact.UseDistance(EntKind.Pickup, (byte)PickupKind.Medkit, Vector2.Zero, Vector2.Zero) == null).IsTrue();
     }
 }

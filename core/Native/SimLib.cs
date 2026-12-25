@@ -9,6 +9,21 @@ using Bounty.Core.World;
 
 namespace Bounty.Core.Native;
 
+[Flags]
+public enum ItemTraits { None = 0, Exists = 1, Key = 2, Gear = 4, Bound = 8 }
+
+/// The cells of an item or grid, one bit each, row by row.
+public readonly record struct Outline(ulong Bits, byte W, byte H)
+{
+    public bool Has(int x, int y) => x >= 0 && y >= 0 && x < W && y < H && (Bits >> (y * W + x) & 1) != 0;
+
+    public IEnumerable<(int X, int Y)> Cells()
+    {
+        for (int i = 0; i < W * H; i++)
+            if (Has(i % W, i / W)) yield return (i % W, i / W);
+    }
+}
+
 /// The Zig rules library, built from sim/ by Core.csproj. Struct layouts here must match sim/src.
 static unsafe class SimLib
 {
@@ -30,12 +45,6 @@ static unsafe class SimLib
     [DllImport(Lib)] static extern ulong bh_layout();
     [DllImport(Lib)] static extern uint bh_mat_flags(byte mat);
     [DllImport(Lib)] static extern void bh_player_step(MoveState* s, InputFrame* input, GridView g, Gate* gates, uint gateCount, uint abilities);
-    [DllImport(Lib)] static extern uint bh_body_move(GridView g, Vector2* pos, Vector2* vel, Vector2* half, float dt, bool grounded, bool drop);
-    [DllImport(Lib)] static extern bool bh_body_overlaps(GridView g, Vector2* pos, Vector2* half);
-
-    [DllImport(Lib), SuppressGCTransition] static extern float bh_sin(float x);
-    [DllImport(Lib), SuppressGCTransition] static extern float bh_cos(float x);
-    [DllImport(Lib), SuppressGCTransition] static extern float bh_atan2(float y, float x);
 
     internal readonly record struct WeaponRow(byte Hands, DamageType Type, WeaponType Base, float Damage, float Cooldown, int Mag, float Reload, float Life);
 
@@ -66,10 +75,6 @@ static unsafe class SimLib
 
     /// Runs the static constructor, which finds and checks the library.
     public static void Load() { }
-
-    public static float Sin(float x) => bh_sin(x);
-    public static float Cos(float x) => bh_cos(x);
-    public static float Atan2(float y, float x) => bh_atan2(y, x);
 
     public static int WeaponCount => (int)bh_weapon(uint.MaxValue, null);
     public static int SpeciesCount => (int)bh_species(uint.MaxValue, null);
@@ -104,16 +109,73 @@ static unsafe class SimLib
             bh_player_step(state, &input, new GridView(cells, g), first, (uint)list.Length, (uint)abilities);
     }
 
-    public static Hit Move(TileGrid g, ref Vector2 pos, ref Vector2 vel, Vector2 half, float dt, bool grounded, bool drop)
+    [DllImport(Lib)] static extern uint bh_recipe(uint i, RecipeRow* row);
+    [DllImport(Lib)] static extern ItemTraits bh_item_traits(byte kind, byte sub);
+    [DllImport(Lib)] static extern void bh_item_outline(byte kind, byte sub, byte rot, Outline* shape);
+    [DllImport(Lib)] static extern void bh_zone_outline(byte zone, Outline* shape);
+    [DllImport(Lib)] static extern bool bh_bag_would_move(Carried* items, uint count, byte layout, byte id, byte zone, byte x, byte y, byte rot);
+    [DllImport(Lib)] static extern bool bh_bag_can_craft(Carried* items, uint count, byte layout, uint recipe);
+    [DllImport(Lib)] static extern float bh_use_distance(byte kind, byte sub, Vector2* pos, Vector2* at);
+
+    internal struct RecipeRow
     {
-        fixed (Cell* cells = g.Cells)
-        fixed (Vector2* p = &pos, v = &vel)
-            return (Hit)bh_body_move(new GridView(cells, g), p, v, &half, dt, grounded, drop);
+        public Ingredient Item0;
+        public byte Count0;
+        public Ingredient Item1;
+        public byte Count1;
     }
 
-    public static bool Overlaps(TileGrid g, Vector2 pos, Vector2 half)
+    struct Carried
     {
-        fixed (Cell* cells = g.Cells)
-            return bh_body_overlaps(new GridView(cells, g), &pos, &half);
+        public float Condition;
+        public byte Id, Kind, Sub, Count, Level, Zone, X, Y, Rot;
     }
+
+    static Carried[] Pack(Inventory bag) => bag.Items.Select(i => new Carried
+    {
+        Condition = i.Weapon?.Condition ?? 1, Id = i.Id, Kind = (byte)i.Kind, Sub = i.Sub, Count = (byte)i.Count, Level = (byte)i.Level,
+        Zone = (byte)i.Zone, X = (byte)i.X, Y = (byte)i.Y, Rot = (byte)i.Rot,
+    }).ToArray();
+
+    public static int RecipeCount => (int)bh_recipe(uint.MaxValue, null);
+
+    public static RecipeRow Recipe(int i)
+    {
+        RecipeRow row;
+        bh_recipe((uint)i, &row);
+        return row;
+    }
+
+    public static ItemTraits Traits(PickupKind kind, int sub) => bh_item_traits((byte)kind, (byte)sub);
+
+    public static Outline Shape(PickupKind kind, int sub, int rot)
+    {
+        Outline shape;
+        bh_item_outline((byte)kind, (byte)sub, (byte)(rot & 3), &shape);
+        return shape;
+    }
+
+    public static Outline Shape(Zone zone)
+    {
+        Outline shape;
+        bh_zone_outline((byte)zone, &shape);
+        return shape;
+    }
+
+    public static bool WouldMove(Inventory bag, Item item, Zone zone, int x, int y, int rot)
+    {
+        if (x is < 0 or > 255 || y is < 0 or > 255) return false;
+        Carried[] items = Pack(bag);
+        fixed (Carried* first = items)
+            return bh_bag_would_move(first, (uint)items.Length, (byte)bag.Layout, item.Id, (byte)zone, (byte)x, (byte)y, (byte)(rot & 3));
+    }
+
+    public static bool CanCraft(Inventory bag, int recipe)
+    {
+        if (bag.Items.Count == 0) return false;
+        Carried[] items = Pack(bag);
+        fixed (Carried* first = items) return bh_bag_can_craft(first, (uint)items.Length, (byte)bag.Layout, (uint)recipe);
+    }
+
+    public static float UseDistance(EntKind kind, byte sub, Vector2 pos, Vector2 at) => bh_use_distance((byte)kind, sub, &pos, &at);
 }

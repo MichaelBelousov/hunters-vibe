@@ -1,5 +1,6 @@
 using Bounty.Core.Art;
 using Bounty.Core.Net;
+using Bounty.Core.Native;
 using Bounty.Core.Sim;
 using Bounty.Core.World;
 using Godot;
@@ -46,14 +47,14 @@ public partial class InventoryPanel : Control
     const int Gap = 14;
     public static Vector2 CellAt(Zone z, int x, int y) => Origin(z) + new Vector2(x * Cell + (z == Zone.Hands ? x / 2 * Gap : 0), y * Cell);
     static Rect2 Tab(int i) => new(CellAt(Zone.Hands, i * 2, 0) - new Vector2(12, 0), new Vector2(12, Cell));
-    static Rect2 Area(Zone z) => new(Origin(z), CellAt(z, Inventory.Size(z).W - 1, Inventory.Size(z).H - 1) + new Vector2(Cell, Cell) - Origin(z));
+    static Rect2 Area(Zone z) => new(Origin(z), CellAt(z, Inventory.Grid(z).W - 1, Inventory.Grid(z).H - 1) + new Vector2(Cell, Cell) - Origin(z));
     Item? Held => _held < 0 ? null : _c.Bag.Find(_held);
 
     Item? Under(Vector2 at)
     {
         foreach (Zone z in Enum.GetValues<Zone>())
         {
-            var (w, h) = Inventory.Size(z);
+            var (_, w, h) = Inventory.Grid(z);
             for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++)
                 if (new Rect2(CellAt(z, x, y), new Vector2(Cell, Cell)).HasPoint(at)) return _c.Bag.At(z, x, y);
@@ -64,13 +65,13 @@ public partial class InventoryPanel : Control
     /// Grid cell the held item's corner would land on, with the item centered under the mouse.
     (Zone Zone, int X, int Y)? Target(Item i)
     {
-        var (w, h) = i.Size(_rot);
+        var (_, w, h) = i.Shape(_rot);
         foreach (Zone z in Enum.GetValues<Zone>())
         {
             if (!Area(z).Grow(Cell / 2f).HasPoint(_mouse)) continue;
             Vector2 corner = _mouse - new Vector2(w, h) * Cell / 2;
             if (z == Zone.Hands)
-                return (z, Enumerable.Range(0, Inventory.Size(z).W).Where(x => w == 1 || x % 2 == 0).MinBy(x => MathF.Abs(CellAt(z, x, 0).X - corner.X)), 0);
+                return (z, Enumerable.Range(0, Inventory.Grid(z).W).Where(x => w == 1 || x % 2 == 0).MinBy(x => MathF.Abs(CellAt(z, x, 0).X - corner.X)), 0);
             Vector2 c = ((corner - Origin(z)) / Cell).Round();
             return (z, (int)c.X, (int)c.Y);
         }
@@ -129,7 +130,7 @@ public partial class InventoryPanel : Control
         if (_version != _c.BagVersion)
         {
             _version = _c.BagVersion;
-            for (int i = 0; i < _craft.Count; i++) _craft[i].Disabled = !Interact.CanCraft(_c.Bag, Recipe.All[i]);
+            for (int i = 0; i < _craft.Count; i++) _craft[i].Disabled = !_c.Bag.CanCraft(i);
         }
         QueueRedraw();
     }
@@ -142,12 +143,12 @@ public partial class InventoryPanel : Control
 
     void Grid(Zone z)
     {
-        var (w, h) = Inventory.Size(z);
+        var (_, w, h) = Inventory.Grid(z);
         for (int pass = 0; pass < 2; pass++)
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
-            if (!Inventory.Has(z, x, y)) continue;
+            if (!Inventory.Grid(z).Has(x, y)) continue;
             var r = new Rect2(CellAt(z, x, y), new Vector2(Cell, Cell));
             if (pass == 0) DrawRect(r.Grow(z == Zone.Hands ? 1 : 3), z == Zone.Hands && x / 2 == _c.Bag.Layout ? Ui.Gold : new Color(0.2f, 0.24f, 0.34f));
             else
@@ -161,18 +162,18 @@ public partial class InventoryPanel : Control
 
     void DrawItem(Item i, Vector2 at, int rot, float alpha)
     {
-        var cells = i.Cells(rot).ToHashSet();
-        foreach (var (x, y) in cells)
+        Outline shape = i.Shape(rot);
+        foreach (var (x, y) in shape.Cells())
         {
             var r = new Rect2(at + new Vector2(x, y) * Cell, new Vector2(Cell, Cell));
             DrawRect(r, new Color(Tint(i), alpha));
             var line = new Color(Tint(i).Lightened(0.35f), alpha);
-            if (!cells.Contains((x - 1, y))) DrawRect(new Rect2(r.Position, new Vector2(1, Cell)), line);
-            if (!cells.Contains((x + 1, y))) DrawRect(new Rect2(r.Position + new Vector2(Cell - 1, 0), new Vector2(1, Cell)), line);
-            if (!cells.Contains((x, y - 1))) DrawRect(new Rect2(r.Position, new Vector2(Cell, 1)), line);
-            if (!cells.Contains((x, y + 1))) DrawRect(new Rect2(r.Position + new Vector2(0, Cell - 1), new Vector2(Cell, 1)), line);
+            if (!shape.Has(x - 1, y)) DrawRect(new Rect2(r.Position, new Vector2(1, Cell)), line);
+            if (!shape.Has(x + 1, y)) DrawRect(new Rect2(r.Position + new Vector2(Cell - 1, 0), new Vector2(1, Cell)), line);
+            if (!shape.Has(x, y - 1)) DrawRect(new Rect2(r.Position, new Vector2(Cell, 1)), line);
+            if (!shape.Has(x, y + 1)) DrawRect(new Rect2(r.Position + new Vector2(0, Cell - 1), new Vector2(Cell, 1)), line);
         }
-        var (w, h) = i.Size(rot);
+        var (_, w, h) = shape;
         Pic pic = SpriteBank.Icon(i.Kind, i.Sub);
         DrawSetTransform(at + new Vector2(w, h) * Cell / 2, rot * MathF.PI / 2);
         DrawTexture(pic.Tex, -pic.Pivot, new Color(1, 1, 1, alpha));
@@ -220,11 +221,11 @@ public partial class InventoryPanel : Control
             if (Target(held) is { } t)
             {
                 bool ok = t.X >= 0 && t.Y >= 0 && _c.Bag.WouldMove(held, t.Zone, t.X, t.Y, _rot);
-                foreach (var (x, y) in held.Cells(_rot))
-                    if (Inventory.Has(t.Zone, t.X + x, t.Y + y))
+                foreach (var (x, y) in held.Shape(_rot).Cells())
+                    if (Inventory.Grid(t.Zone).Has(t.X + x, t.Y + y))
                         DrawRect(new Rect2(CellAt(t.Zone, t.X + x, t.Y + y), new Vector2(Cell, Cell)), ok ? new Color(0.35f, 0.9f, 0.5f, 0.4f) : new Color(1, 0.3f, 0.25f, 0.4f));
             }
-            var (w, h) = held.Size(_rot);
+            var (_, w, h) = held.Shape(_rot);
             DrawItem(held, (_mouse - new Vector2(w, h) * Cell / 2).Round(), _rot, 0.8f);
         }
         foreach (Vector2 d in new[] { Vector2.Right, Vector2.Left, Vector2.Up, Vector2.Down }) DrawLine(_mouse + d * 2, _mouse + d * 5, new Color(1, 0.9f, 0.6f));

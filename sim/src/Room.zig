@@ -36,6 +36,7 @@ pub const medkit_heal = 45;
 pub const regen = 1;
 pub const regen_delay = 5;
 const portal_half: Vec2 = .init(48, 72);
+const use_reach: f32 = 26;
 /// Set in the uid of every player, so they never collide with a room's own numbering.
 const player_bit = 1 << 31;
 
@@ -812,29 +813,34 @@ pub fn give(e: *Ent, p: *Player, kind: Bag.PickupKind, sub: u8, o: GiveOptions) 
     return left;
 }
 
-pub fn isUsable(e: *const Ent) bool {
-    return switch (e.kind) {
+/// How far something is from a player who wants to use it, or null if it is out of reach or of no use.
+pub fn useDistance(kind: entity.Kind, sub: u8, pos: Vec2, at: Vec2) ?f32 {
+    if (!isUsable(kind, sub)) return null;
+    const d = at.sub(pos);
+    const dist = switch (kind) {
+        .portal => 20 + Vec2.init(@max(@abs(d.x) - portal_half.x, 0), @max(@abs(d.y) - portal_half.y, 0)).len(),
+        .generator => @max(0, pos.dist(at) - 14),
+        else => pos.dist(at),
+    };
+    return if (dist < use_reach) dist else null;
+}
+
+fn isUsable(kind: entity.Kind, sub: u8) bool {
+    return switch (kind) {
         .portal, .terminal, .generator => true,
-        .pickup => e.pickupKind() == .weapon or e.pickupKind() == .ability,
+        .pickup => sub == @backingInt(Bag.PickupKind.weapon) or sub == @backingInt(Bag.PickupKind.ability),
         else => false,
     };
 }
 
-fn useDistance(e: *const Ent, at: Vec2) f32 {
-    const d = at.sub(e.pos);
-    if (e.kind == .portal) return 20 + Vec2.init(@max(@abs(d.x) - portal_half.x, 0), @max(@abs(d.y) - portal_half.y, 0)).len();
-    return @max(0, e.pos.dist(at) - @as(f32, if (e.kind == .generator) 14 else 0));
-}
-
-/// Uses the nearest thing in reach. Items are picked up here; fixtures are returned.
 fn interact(r: *Room, e: *Ent) ?entity.Kind {
     const p = r.playerOf(e).?;
     var best: ?*Ent = null;
-    var reach: f32 = 26;
+    var reach = use_reach;
     for (r.ents()) |*o| {
-        if (o.dead or !isUsable(o)) continue;
+        if (o.dead) continue;
         if (o.pickupKind() == .ability and p.bag.carries(.ability, o.data.pickup.item)) continue;
-        const d = useDistance(o, e.pos);
+        const d = useDistance(o.kind, o.sub, o.pos, e.pos) orelse continue;
         if (d >= reach) continue;
         best = o;
         reach = d;
@@ -852,7 +858,7 @@ fn take(r: *Room, e: *Ent, k: *Ent) void {
     const kind = k.pickupKind().?;
     const left = give(e, p, kind, i.item, .{ .count = i.count, .level = i.level, .condition = i.condition });
     if (left == i.count) {
-        if (isUsable(k)) r.notify(e, .no_room, kind, i.item, i.level);
+        if (isUsable(k.kind, k.sub)) r.notify(e, .no_room, kind, i.item, i.level);
         return;
     }
     if (kind == .ability) {
@@ -953,20 +959,13 @@ pub fn craft(r: *Room, e: *Ent, recipe: u8) bool {
     if (recipe >= defs.recipes.len) return false;
     const p = r.playerOf(e).?;
     const c = defs.recipes[recipe];
-    for (c.cost) |n| {
-        if (p.bag.total(.ingredient, @backingInt(n.item)) < n.count) return false;
-    }
-    // Checked before paying, applied after, since paying can move items in memory.
+    if (!p.bag.canCraft(c)) return false;
+    // Found before paying and changed after, since paying can move items in memory.
     const target: ?*Bag.Item = switch (c.out) {
         .repair => p.bag.hand(0),
         .upgrade => |h| p.bag.hand(h),
         else => null,
     };
-    switch (c.out) {
-        .repair => if (target == null or !(target.?.weapon.info().life > 0) or !(target.?.weapon.condition < 0.99)) return false,
-        .upgrade => if (target == null or target.?.weapon.level >= 4) return false,
-        else => {},
-    }
     const uid = if (target) |t| t.uid else 0;
     for (c.cost) |n| _ = p.bag.spend(.ingredient, @backingInt(n.item), n.count);
     switch (c.out) {

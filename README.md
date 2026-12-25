@@ -117,15 +117,15 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
   for movement is in both `sim/src/golden_test.zig` and `tests/core/SimLibTest.cs`
 - `server/` Zig server: worlds, portals, rounds and the network protocol, which `server/src/protocol.zig` describes. It runs
   on its own, or inside the game for whoever hosts. `zig build bench` measures it
-- `core/` plain C# with no Godot reference: client prediction, client half of the protocol, art baking. `core/Core.csproj`
+- `core/` plain C# with no Godot reference: client state, client half of the protocol, art baking. `core/Core.csproj`
   builds `server/` into the native library that `core/Native/` and `core/Net/LocalServer.cs` call
 - `src/` Godot side: input, rendering, UI
 - `tests/core/` the client against the real server over a simulated lossy link; `tests/engine/` the whole game over UDP,
   played with emulated key and mouse events through gdUnit4. Rules and server have their own tests in `sim/` and `server/`
 
 Art is geometry baked to pixels on first use (`core/Art/Voxel.cs`); every sprite is a method in `core/Art/Models.cs`.
-Weapon numbers and creature stats are tables in `sim/src/defs.zig`. `core/Sim/Defs.cs` has their names, and a copy of the
-numbers for the interface, which `SimLibTest` compares.
+Weapon numbers and creature stats are tables in `sim/src/defs.zig`. `core/Sim/Defs.cs` only adds names and descriptions.
+Rules are never written in C#: when the interface needs one, export it from `server/src/c_api.zig`.
 
 A dedicated server takes any number of players up to 4096, 16 to a match. The server decides everything: clients send
 only their keys and aim, and inventory requests.

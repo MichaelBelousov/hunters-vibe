@@ -12,21 +12,10 @@ public enum EntFlags : ushort { None = 0, Left = 1, Burning = 2, Wet = 4, Stunne
 
 public enum AiState : byte { Idle, Chase, Windup, Attack, Recover }
 
-public sealed class Weapon
+public sealed record Weapon(WeaponType Type, int Level, float Condition)
 {
-    public WeaponType Type;
-    public int Level = 1;
-    public int Mag;
-    /// 1 is new, 0 is broken.
-    public float Condition = 1;
-    public float Reload, Cooldown, Heat, Hold, Spin, Focus;
-    public bool Overheated, Held;
-    public ushort FocusId;
-
     public WeaponInfo Info => WeaponInfo.Of(Type);
-    public WeaponType Kind => WeaponInfo.Kind(Type);
     public bool Big => Info.Hands == 2;
-    public Weapon(WeaponType t, int level = 1) { Type = t; Level = level; Mag = Info.Mag; }
 }
 
 public enum BossMove : byte { Dormant, Idle, Fan, Floor, Beam, Seekers, Drones }

@@ -158,12 +158,11 @@ public partial class Hud : Control
     {
         if (!_c.Alive) return;
         Ghost? best = null;
-        float bd = 26;
+        float bd = float.PositiveInfinity;
         var self = _c.Move.Pos;
         foreach (Ghost g in _c.Room!.Ghosts.Values)
         {
-            if (!Interact.IsUsable(g.Kind, g.Sub) || WorldView.Owned(_c, g)) continue;
-            float d = Interact.UseDistance(g.Kind, g.Pos, self);
+            if (WorldView.Owned(_c, g) || Interact.UseDistance(g.Kind, g.Sub, g.Pos, self) is not { } d) continue;
             if (d < bd) (best, bd) = (g, d);
         }
         string? text = null, sub = null;

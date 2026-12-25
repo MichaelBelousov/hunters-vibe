@@ -1,4 +1,5 @@
 using System.Numerics;
+using Bounty.Core.Native;
 using Bounty.Core.Sim;
 using Bounty.Core.World;
 
@@ -379,7 +380,7 @@ public static class Models
             }
             case EntKind.Portal:
             {
-                Vector2 h = Interact.PortalHalf, mid = h + new Vector2(8, 4);
+                Vector2 h = new(48, 72), mid = h + new Vector2(8, 4);
                 var v = new Voxels((int)(h.X * 2) + 16, (int)(h.Y * 2) + 8, 22);
                 Ramp lit = frame == 0 ? Dark : Violet;
                 float foot = mid.Y + h.Y;
@@ -514,11 +515,11 @@ public static class Models
     /// Inventory picture of worn gear: one plate cut to the item's shape, with details that say what it does.
     public static Sprite Gear(PickupKind kind, int sub)
     {
-        string[] shape = ItemInfo.Shape(kind, sub);
+        Outline shape = SimLib.Shape(kind, sub, 0);
         const int c = GearCell;
-        int w = shape[0].Length, h = shape.Length;
+        int w = shape.W, h = shape.H;
         var v = new Voxels(w * c, h * c, 14);
-        bool On(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && shape[y][x] == 'X';
+        bool On(int x, int y) => shape.Has(x, y);
         Ramp body = kind == PickupKind.Ability ? Steel : (Module)sub switch { Module.Plating => Gun, Module.Vital => Cloth, Module.Servo => Rust, _ => Steel };
         Ramp lit = kind == PickupKind.Ability ? GateRamp((Ability)sub) : new[] { Red, Amber, Cyan, White, Violet, Lime }[sub % 6];
         for (int y = 0; y < h; y++)

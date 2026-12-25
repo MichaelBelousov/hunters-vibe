@@ -101,6 +101,38 @@ pub fn isBound(kind: PickupKind, sub: u8) bool {
     return (kind == .weapon and sub == @backingInt(WeaponType.sidearm)) or (kind == .ability and !isKey(kind, sub));
 }
 
+/// Whether there is such an item, for values that come from outside.
+pub fn exists(kind: PickupKind, sub: u8) bool {
+    return switch (kind) {
+        .weapon => sub > 0 and sub < defs.count(WeaponType),
+        .ability => sub > 0 and sub < defs.count(Ability),
+        .ingredient => sub < defs.count(defs.Ingredient),
+        .module => sub < defs.count(defs.Module),
+        .medkit => sub == 0,
+    };
+}
+
+/// A shape or grid as one bit per cell, row by row.
+pub const Outline = extern struct { cells: u64 = 0, w: u8 = 0, h: u8 = 0 };
+
+pub fn outline(kind: PickupKind, sub: u8, rot: u2) Outline {
+    const shape = shapeOf(kind, sub);
+    const flat = rot % 2 == 0;
+    var o: Outline = .{ .w = @intCast(if (flat) shape[0].len else shape.len), .h = @intCast(if (flat) shape.len else shape[0].len) };
+    var cells: Cells = .{ .shape = shape, .at = .{ .rot = rot } };
+    while (cells.next()) |c| o.cells |= @as(u64, 1) << @intCast(c[1] * o.w + c[0]);
+    return o;
+}
+
+pub fn zoneOutline(z: Zone) Outline {
+    const s = size(z);
+    var o: Outline = .{ .w = s.w, .h = s.h };
+    for (0..s.h) |y| for (0..s.w) |x| {
+        if (z != .body or body_shape[y][x] == 'X') o.cells |= bit(z, x, y);
+    };
+    return o;
+}
+
 const Shape = []const []const u8;
 
 fn shapeOf(kind: PickupKind, sub: u8) Shape {
@@ -340,6 +372,21 @@ pub fn spend(b: *Bag, kind: PickupKind, sub: u8, count: i32) bool {
         if (i.count == 0) b.remove(i.uid);
     }
     return true;
+}
+
+/// Whether the ingredients are there and, for work on a weapon, a weapon in hand that can take it.
+pub fn canCraft(b: *Bag, recipe: defs.Recipe) bool {
+    for (recipe.cost) |n| {
+        if (b.total(.ingredient, @backingInt(n.item)) < n.count) return false;
+    }
+    switch (recipe.out) {
+        .repair => {
+            const i = b.hand(0) orelse return false;
+            return i.weapon.info().life > 0 and i.weapon.condition < 0.99;
+        },
+        .upgrade => |h| return (b.hand(h) orelse return false).weapon.level < 4,
+        .heal, .module => return true,
+    }
 }
 
 /// Moves an item. Whatever was there goes to the spot it came from, or else wherever there is room; if that fails nothing

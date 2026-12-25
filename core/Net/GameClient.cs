@@ -438,10 +438,10 @@ public sealed class GameClient
             int level = r.U8();
             float condition = r.Fraction();
             (item.Zone, item.X, item.Y, item.Rot) = ((Zone)r.U8(), r.U8(), r.U8(), r.U8());
-            if (item.Kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)item.Sub, level) { Condition = condition };
+            if (item.Kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)item.Sub, level, condition);
             Bag.Items.Add(item);
         }
-        Bag.Layout = Math.Min(r.U8(), (byte)(Inventory.Layouts - 1));
+        Bag.Layout = Math.Min((int)r.U8(), Inventory.Layouts - 1);
         BagVersion++;
     }
 
