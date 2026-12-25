@@ -70,8 +70,9 @@ fn Dump(comptime Sink: type) type {
                 .none => {},
                 .player => s.player(r.playerOf(e).?),
                 .creature => |c| {
-                    s.put(.{ c.state, c.t, c.hit_cool, c.provoked, c.reveal, c.home, c.hidden, c.shots });
+                    s.put(.{ c.state, c.t, c.hit_cool, c.provoked, c.reveal, c.home, c.hidden, c.shots, c.trailing, c.fed, c.appetite, c.grip });
                     s.present(r, c.target);
+                    s.present(r, c.bait);
                 },
                 .shot => |x| {
                     s.put(.{ x.damage, x.life, x.gravity, x.fuse, x.bounces, x.type, x.stuck, x.alt });
@@ -79,7 +80,7 @@ fn Dump(comptime Sink: type) type {
                     s.present(r, x.target);
                 },
                 .pickup => |p| {
-                    s.put(.{ p.item, p.count, p.level, p.condition, p.floating });
+                    s.put(.{ p.item, p.count, p.level, p.condition, p.floating, p.offered });
                     s.present(r, p.dropped_by);
                 },
                 .tally => |n| s.put(.{n}),
@@ -90,8 +91,8 @@ fn Dump(comptime Sink: type) type {
         fn player(s: Self, p: *entity.Player) void {
             const m = &p.move;
             s.put(.{ m.pos, m.vel, m.dash_dir, m.coyote, m.buffer, m.dash_time, m.dash_cool, m.drop_time });
-            s.put(.{ m.face, m.wall, m.kicked, m.air_jumps, m.ground, m.climb, @as(u16, @bitCast(m.prev)) });
-            s.put(.{ p.abilities, p.kills, p.scoped, p.breath, p.unhurt, p.fire_anim });
+            s.put(.{ m.face, m.wall, m.kicked, m.air_jumps, m.ground, m.climb, m.held, @as(u16, @bitCast(m.prev)) });
+            s.put(.{ p.abilities, p.kills, p.scoped, p.breath, p.unhurt, p.slam_cool, p.fire_anim });
             s.source(p.last_hit_by);
             for (p.modules) |n| s.put(.{n});
             s.put(.{p.bag.len});

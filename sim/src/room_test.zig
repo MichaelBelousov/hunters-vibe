@@ -567,7 +567,7 @@ test "rearranging a bag at random never loses, duplicates or overlaps anything" 
                 const cells = Bag.cover(i.kind, i.sub, i.place) orelse return error.OutsideGrid;
                 try testing.expectEqual(0, used[zone] & cells);
                 used[zone] |= cells;
-                try expect(!i.lifted and i.count > 0 and i.count <= Bag.stack(i.kind));
+                try expect(!i.lifted and i.count > 0 and i.count <= Bag.stack(i.kind, i.sub));
             }
             try testing.expectEqual(total, count);
         }
@@ -633,7 +633,7 @@ const Hash = struct {
 test "a riot plays out the same in every build" {
     var hash: Hash = .{};
     for (1..6) |seed| try riot(seed, 256, 600, &hash);
-    try testing.expectEqual(8019303225778848711, hash.value);
+    try testing.expectEqual(8242349321273249712, hash.value);
 }
 
 test "a room too small for all that goes on drops things instead of failing" {
@@ -709,7 +709,7 @@ test "every gun has a small and a stronger large version, and only large ones we
         errdefer std.debug.print("{t}\n", .{k});
         try testing.expectEqual(k.info().hands == 2, k.info().life > 0);
         switch (k) {
-            .sidearm, .saber, .halberd, .nunchuks => continue,
+            .sidearm, .saber, .halberd, .nunchuks, .radar => continue,
             else => {},
         }
         try testing.expectEqual(k, k.twin().twin());
@@ -882,20 +882,121 @@ test "gear only works while worn, but keys always do" {
     try expect(!a.player(p).has(.phase_dash) and a.player(p).has(.red_key));
 }
 
-test "pedestals never run out" {
+test "pieces of a keycard never run out, and the third makes the card" {
     var a: Arena = try .init();
     defer a.deinit();
-    const key = @backingInt(sim.Ability.red_key);
-    _ = a.r.drop(.ability, key, .init(100, ground - 10), .{ .floating = true });
+    const key = @backingInt(sim.Ability.green_key);
+    for (3..6) |part| _ = a.r.drop(.part, @intCast(part), .init(60 * @as(f32, @floatFromInt(part)), ground - 10), .{ .floating = true });
     a.r.flush();
     for (0..2) |_| {
         const p = try a.join(100, &.{.sidearm});
-        for (0..2) |_| {
-            a.hold(p, .{ .interact = true }, null, 1);
-            a.hold(p, .{}, null, 1);
+        for ([_]f32{ 180, 240, 300 }, 1..) |x, n| {
+            a.warp(p, x, ground - 10);
+            for (0..2) |_| {
+                a.hold(p, .{ .interact = true }, null, 1);
+                a.hold(p, .{}, null, 1);
+            }
+            try testing.expectEqual(n == 3, a.player(p).has(.green_key));
         }
         try testing.expectEqual(1, a.player(p).bag.total(.ability, key));
-        try testing.expectEqual(1, a.count(.pickup, null));
+        for (3..6) |part| try testing.expectEqual(0, a.player(p).bag.total(.part, @intCast(part)));
+        try testing.expectEqual(3, a.count(.pickup, null));
+    }
+}
+
+fn wear(a: *Arena, p: u32, ability: sim.Ability, level: i32) void {
+    a.give(p, .ability, @backingInt(ability), level);
+}
+
+test "finding an ability again upgrades it, up to a point" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    for ([_]u2{ 1, 2, 3, 3 }) |level| {
+        _ = a.r.drop(.ability, @backingInt(sim.Ability.rocket_jump), .init(100, ground - 10), .{ .floating = true });
+        a.r.flush();
+        a.hold(p, .{ .interact = true }, null, 1);
+        a.hold(p, .{}, null, 1);
+        try testing.expectEqual(level, sim.body.level(a.player(p).abilities, .rocket_jump));
+    }
+    try testing.expectEqual(1, a.count(.pickup, null));
+}
+
+/// The highest a player gets by tapping jump again and again, above where they stood.
+fn climbs(a: *Arena, p: u32) f32 {
+    var top: f32 = ground;
+    for (0..12) |_| {
+        for ([_]bool{ true, false }) |on| for (0..12) |_| {
+            a.hold(p, .{ .jump = on }, null, 1);
+            top = @min(top, a.get(p).?.pos.y);
+        };
+        if (a.get(p).?.ground) break;
+    }
+    a.hold(p, .{}, null, 90);
+    return ground - 10 - top;
+}
+
+test "each rocket jump goes higher" {
+    var last: f32 = 0;
+    for (0..4) |level| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(100, &.{.sidearm});
+        if (level > 0) wear(&a, p, .rocket_jump, @intCast(level));
+        const height = climbs(&a, p);
+        try expect(height > last + 15);
+        last = height;
+    }
+}
+
+test "a jetpack burns while jump is held, runs dry and refills on the ground" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    wear(&a, p, .jetpack, 1);
+    a.hold(p, .{}, null, 2);
+    for (0..2) |_| {
+        a.hold(p, .{ .jump = true }, null, 4);
+        a.hold(p, .{}, null, 20);
+        try expect(!a.player(p).move.jet);
+        a.hold(p, .{ .jump = true }, null, 20);
+        try expect(a.player(p).move.jet and a.get(p).?.vel.y < -100);
+        a.hold(p, .{ .jump = true }, null, 40);
+        try expect(!a.player(p).move.jet);
+        try testing.expectEqual(0, a.player(p).move.fuel);
+        a.hold(p, .{}, null, 120);
+        try expect(a.get(p).?.ground and a.player(p).move.fuel > 0.6);
+    }
+}
+
+test "a power jump hurts what is close and not behind walls" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.sidearm});
+    const near = a.beast(.mosshorn, 225, false);
+    const far_off = a.beast(.mosshorn, 330, false);
+    a.fill(21, floor - 8, 21, floor - 1, .rock, false);
+    const walled = a.beast(.mosshorn, 155, false);
+    a.hold(p, .{ .jump = true }, null, 2);
+    try testing.expectEqual(a.get(near).?.max_hp, a.get(near).?.hp);
+    a.hold(p, .{}, null, 90);
+    wear(&a, p, .power_jump, 1);
+    a.hold(p, .{ .jump = true }, null, 2);
+    try expect(a.get(near).?.hp < a.get(near).?.max_hp);
+    for ([_]u32{ far_off, walled }) |b| try testing.expectEqual(a.get(b).?.max_hp, a.get(b).?.hp);
+    try testing.expectEqual(100, a.get(p).?.hp);
+}
+
+test "nothing is hungry unless the room is" {
+    for ([_]bool{ false, true }) |hungry| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        a.r.hungry = hungry;
+        const prey = a.beast(.skitter, 260, false);
+        _ = a.beast(.burrower, 200, true);
+        a.get(prey).?.hp = 10;
+        a.wait(60 * 60);
+        try testing.expectEqual(hungry, a.get(prey) == null);
     }
 }
 
@@ -1174,10 +1275,10 @@ test "ladders are climbed, stood on and jumped from" {
     try testing.expectEqual(ground - 10, m.pos.y);
 }
 
-test "gates open for those with the ability, and locked hatches hold their weight" {
+test "doors open for those with the keycard, and locked hatches hold their weight" {
     const cells = Arena.hall();
     const g: sim.Grid = .{ .cells = &cells, .w = w, .h = h };
-    for ([_]sim.Ability{ .phase_dash, .grav_boots, .thermal_shell, .green_key }) |need| for ([_]bool{ false, true }) |has| {
+    for ([_]sim.Ability{ .red_key, .green_key, .white_key, .core_power }) |need| for ([_]bool{ false, true }) |has| {
         errdefer std.debug.print("{t} {}\n", .{ need, has });
         const gate: sim.Gate = .{ .ability = need, .x0 = 160, .y0 = 0, .x1 = 176, .y1 = ground };
         var m: sim.MoveState = .{ .pos = .init(100, ground - 10) };
@@ -1191,4 +1292,274 @@ test "gates open for those with the ability, and locked hatches hold their weigh
         for (0..60) |_| sim.player.step(&m, .{}, g, &.{hatch}, abilities);
         try testing.expectEqual(abilities == 0, m.pos.y == 150);
     }
+}
+
+/// Hungry, for creatures that only then look for prey.
+fn starve(a: *Arena, uid: u32) void {
+    a.get(uid).?.data.creature.appetite = 0;
+}
+
+test "predators hunt their prey once hungry, and are full after a kill" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const hunter = a.beast(.burrower, 200, true);
+    const prey = a.beast(.skitter, 260, false);
+    a.get(prey).?.hp = 10;
+    a.get(hunter).?.data.creature.appetite = 3;
+    a.wait(120);
+    try testing.expectEqual(10, a.get(prey).?.hp);
+    a.wait(600);
+    try testing.expectEqual(null, a.get(prey));
+    const c = a.get(hunter).?.data.creature;
+    try expect(c.fed > 0 and c.target.isNone());
+}
+
+test "rivals fight their own kind, and skitters turn on their wounded" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const one = a.beast(.bulwark, 150, true);
+    const two = a.beast(.bulwark, 230, true);
+    a.wait(300);
+    try expect(a.get(one) == null or a.get(two) == null or a.get(one).?.hp < a.get(one).?.max_hp or a.get(two).?.hp < a.get(two).?.max_hp);
+
+    var b: Arena = try .init();
+    defer b.deinit();
+    const strong = b.beast(.skitter, 200, true);
+    const weak = b.beast(.skitter, 240, false);
+    starve(&b, strong);
+    b.wait(200);
+    try testing.expectEqual(b.get(weak).?.max_hp, b.get(weak).?.hp);
+    b.get(weak).?.hp = 8;
+    b.wait(300);
+    try testing.expectEqual(null, b.get(weak));
+}
+
+test "whoever is attacked by another creature fights back" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const horn = a.beast(.mosshorn, 200, true);
+    const biter = a.beast(.burrower, 240, true);
+    _ = a.r.hurt(a.get(horn).?, 5, .kinetic, a.get(biter).?.ref(), .zero);
+    try testing.expectEqual(biter, a.get(horn).?.data.creature.target.uid);
+}
+
+test "food that a player puts down makes peace until someone breaks it" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(300, &.{});
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.biomass), 3);
+    const beast = a.beast(.skitter, 180, true);
+    a.r.putDown(a.get(p).?, a.item(p, .ingredient, @backingInt(sim.defs.Ingredient.biomass)).id);
+    a.get(p).?.invuln = 1000;
+    a.wait(240);
+    try expect(a.get(beast).?.data.creature.fed > 0);
+    a.get(p).?.invuln = 0;
+    a.get(p).?.hp = 100;
+    a.warp(p, a.get(beast).?.pos.x, ground - 10);
+    a.wait(600);
+    try testing.expectEqual(100, a.get(p).?.hp);
+    // One bite of three.
+    var left_over: i32 = 0;
+    for (a.r.ents()) |*e| if (e.kind == .pickup) {
+        left_over += e.data.pickup.count;
+    };
+    try testing.expectEqual(2, left_over);
+    _ = a.r.hurt(a.get(beast).?, 1, .kinetic, a.get(p).?.ref(), .zero);
+    try testing.expectEqual(p, a.get(beast).?.data.creature.target.uid);
+    try testing.expectEqual(0, a.get(beast).?.data.creature.fed);
+}
+
+test "loot nobody offered and food of the wrong kind change nothing" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(400, &.{});
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.circuit), 1);
+    const beast = a.beast(.skitter, 390, true);
+    _ = a.r.drop(.ingredient, @backingInt(sim.defs.Ingredient.biomass), .init(390, ground - 8), .{});
+    a.r.putDown(a.get(p).?, a.item(p, .ingredient, @backingInt(sim.defs.Ingredient.circuit)).id);
+    a.wait(200);
+    try testing.expectEqual(0, a.get(beast).?.data.creature.fed);
+}
+
+test "hunters find a player they cannot see and others do not" {
+    for ([_]struct { sim.defs.Species, bool }{ .{ .stalker, true }, .{ .burrower, true }, .{ .sentry, true }, .{ .skitter, false } }) |case| {
+        errdefer std.debug.print("{t}\n", .{case[0]});
+        var a: Arena = try .init();
+        defer a.deinit();
+        // Two walls to jump, and a roofed shelf with steps up to it.
+        a.fill(20, floor - 4, 21, floor - 1, .rock, false);
+        a.fill(32, 4, 33, floor - 8, .rock, false);
+        a.fill(36, floor - 4, 60, floor - 4, .platform, false);
+        a.fill(46, floor - 8, 60, floor - 8, .rock, false);
+        const p = try a.join(450, &.{});
+        a.warp(p, 450, ground - 8 * 8 - 10);
+        a.get(p).?.invuln = 1000;
+        const beast = a.beast(case[0], 60, true);
+        a.get(beast).?.data.creature.appetite = 1000;
+        var closest: f32 = 1000;
+        for (0..1500) |_| {
+            a.wait(1);
+            closest = @min(closest, a.get(beast).?.pos.dist(a.get(p).?.pos));
+        }
+        try testing.expectEqual(case[1], closest < 110);
+    }
+}
+
+test "an unoxcyte flows after a player, through what is as high as it is and no lower" {
+    for ([_]i32{ 4, 3 }) |high| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        a.fill(24, 1, 34, floor - high - 1, .hull, false);
+        const p = try a.join(400, &.{});
+        const u = a.beast(.unoxcyte, 100, true);
+        a.hold(p, .{}, null, 60 * 8);
+        const at = a.get(u).?.pos.x;
+        if (high == 4) try expect(at > 300) else try expect(at < 24 * 8);
+        try expect(a.get(u).?.pos.y + a.get(u).?.half.y <= ground + 1);
+    }
+}
+
+test "an unoxcyte climbs, and drops where there is nothing to hold" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.fill(30, 12, 50, floor - 1, .rock, false);
+    const p = try a.join(320, &.{});
+    a.warp(p, 320, 12 * 8 - 10);
+    const u = a.beast(.unoxcyte, 150, true);
+    a.get(u).?.pos.y = 40;
+    a.get(u).?.data.creature.home = .init(100, 40);
+    a.hold(p, .{}, null, 90);
+    try expect(a.get(u).?.pos.y > 150);
+    a.hold(p, .{}, null, 60 * 9);
+    try expect(a.get(u).?.pos.y < 12 * 8);
+}
+
+/// Stands next to one until it has them.
+fn getCaught(a: *Arena, p: u32, u: u32) !void {
+    for (0..60 * 8) |_| {
+        if (a.player(p).move.held) break;
+        a.hold(p, .{}, null, 1);
+    }
+    try expect(a.player(p).move.held);
+    try expect(a.get(u).?.look(null).flags.act);
+}
+
+test "an unoxcyte holds on until its victim has attacked enough" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.sidearm});
+    const u = a.beast(.unoxcyte, 130, true);
+    try getCaught(&a, p, u);
+    const at = a.get(p).?.pos;
+    const hp = a.get(p).?.hp;
+    a.hold(p, .{ .right = true, .jump = true }, null, 90);
+    try testing.expectEqual(at, a.get(p).?.pos);
+    try expect(a.get(p).?.hp < hp);
+    var presses: usize = 0;
+    while (a.player(p).move.held and presses < 40) : (presses += 1) {
+        a.hold(p, .{ .fire_l = true }, u, 3);
+        a.hold(p, .{}, u, 3);
+    }
+    errdefer std.debug.print("{d} presses\n", .{presses});
+    try expect(presses >= 5 and presses <= 10);
+    a.hold(p, .{ .right = true }, null, 30);
+    try expect(a.get(p).?.pos.x > at.x + 30);
+    try expect(!a.player(p).move.held);
+}
+
+test "an unoxcyte lets go when frozen, when it dies and when its victim leaves" {
+    for (0..3) |how| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(200, &.{});
+        const u = a.beast(.unoxcyte, 130, true);
+        try getCaught(&a, p, u);
+        const e = a.get(u).?;
+        switch (how) {
+            0 => sim.gadgets.chill(&a.r, e, 10),
+            1 => {
+                a.r.kill(e, .none);
+                a.r.tick();
+                try expect(a.count(.pickup, null) > 10);
+            },
+            else => {
+                const t = a.r.leave(a.get(p).?);
+                try expect(!t.player.move.held);
+                a.r.tick();
+                try expect(!a.get(u).?.look(null).flags.act);
+                continue;
+            },
+        }
+        a.r.tick();
+        try expect(!a.player(p).move.held);
+    }
+}
+
+test "an unoxcyte takes a lot, cannot be swapped with, and kills whoever does nothing" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{});
+    const u = a.beast(.unoxcyte, 130, true);
+    try expect(a.get(u).?.hp > 1500);
+    try expect(!sim.gadgets.swapPlaces(&a.r, a.get(p).?, a.get(u).?, 1));
+    for (0..60 * 60) |_| {
+        if (a.get(p) == null) break;
+        a.hold(p, .{}, null, 1);
+    }
+    try expect(a.get(p) == null);
+    try testing.expectEqual(@backingInt(sim.defs.Species.unoxcyte), a.r.events.slice()[0].killer.sub);
+}
+
+test "a lockdown shuts everyone in until its terminals are gone" {
+    const gates = [_]sim.Gate{.{ .ability = .clearance, .x0 = 8, .y0 = ground - 40, .x1 = 24, .y1 = ground }};
+    var a: Arena = .{ .r = try .init(testing.allocator, .{ .w = w, .h = h, .cells = &Arena.hall(), .gates = &gates, .locks = &.{ .init(300, ground), .init(460, ground) }, .seed = 3 }) };
+    defer a.deinit();
+    const p = try a.join(40, &.{.sidearm});
+    a.hold(p, .{}, null, 120);
+    try testing.expectEqual(0, a.count(.lock, null));
+    a.hold(p, .{ .right = true }, null, 80);
+    try testing.expectEqual(2, a.count(.lock, null));
+    try expect(!a.player(p).has(.clearance));
+    a.hold(p, .{ .left = true }, null, 120);
+    try expect(a.get(p).?.pos.x > 28);
+
+    const late = try a.join(20, &.{.sidearm});
+    try expect(!a.player(late).has(.clearance));
+    const traveler = a.r.leave(a.get(late).?);
+    try expect(sim.body.has(traveler.player.abilities, .clearance));
+
+    a.warp(p, 380, ground - 10);
+    for (0..2) |_| {
+        const lock = for (a.r.ents()) |*e| {
+            if (e.kind == .lock) break e.uid;
+        } else unreachable;
+        for (0..60) |_| {
+            if (a.get(lock) == null) break;
+            a.hold(p, .{ .fire_l = true }, lock, 30);
+        }
+        try expect(a.get(lock) == null);
+    }
+    a.hold(p, .{}, null, 2);
+    try expect(a.player(p).has(.clearance));
+    a.warp(p, 60, ground - 10);
+    a.hold(p, .{ .left = true }, null, 60);
+    try expect(a.get(p).?.pos.x < 20);
+    a.warp(p, 380, ground - 10);
+    a.hold(p, .{}, null, 60);
+    try testing.expectEqual(0, a.count(.lock, null));
+}
+
+test "a radar does nothing but show, and cannot be upgraded" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{ .sidearm, .radar });
+    const bag = &a.player(p).bag;
+    try expect(bag.holds(.radar));
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.circuit), 5);
+    a.give(p, .ingredient, @backingInt(sim.defs.Ingredient.crystal), 5);
+    try expect(bag.canCraft(sim.defs.recipes[2]) and !bag.canCraft(sim.defs.recipes[3]));
+    a.hold(p, .{ .fire_r = true }, null, 60);
+    try expect(bag.holds(.radar));
+    a.r.selectLayout(a.get(p).?, 3);
+    try expect(!bag.holds(.radar));
 }

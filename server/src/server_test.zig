@@ -204,7 +204,7 @@ const Client = struct {
             c.ack = try r.int(u32);
             c.command_ack = try r.int(u16);
             c.pos = .init(@bitCast(try r.int(u32)), @bitCast(try r.int(u32)));
-            _ = try r.bytes(9 * 4 + 3 + 1 + 1 + 1 + 2 + 4 + 4 + 3 + 8);
+            _ = try r.bytes(10 * 4 + 3 + 1 + 1 + 1 + 1 + 1 + 2 + 4 + 4 + 3 + 8);
         }
         for (0..try r.int(u8)) |_| {
             const e = try r.bytes(protocol.ent_size);
@@ -562,15 +562,15 @@ test "the survey terminal marks the vault" {
     try testing.expect(g.clients[0].count(.marker) >= 1);
 }
 
-test "the core door needs the generator and the shell" {
+test "the core door needs the generator and the last keycard" {
     for (1..5) |seed| {
         const g = try Rig.create(1, .{ .match = .{ .seed = seed, .respawn_ticks = 30 } });
         defer g.destroy();
         const w = &g.seat(0).land.world;
         const core = roomOfKind(w, .core, null);
         const hall = &w.rooms[w.rooms[core].exits()[0].neighbor];
-        const shell = @backingInt(sim.Ability.thermal_shell);
-        if (seed % 2 == 0) g.powerAll() else g.give(0, .ability, shell);
+        const card = @backingInt(sim.Ability.white_key);
+        if (seed % 2 == 0) g.powerAll() else g.give(0, .ability, card);
         for ([_]u16{ hall.id, core }) |expected| {
             const door = for (hall.exits()) |e| {
                 if (e.neighbor == core) break e;
@@ -587,7 +587,7 @@ test "the core door needs the generator and the shell" {
             try testing.expectEqual(expected, g.seat(0).room.?);
             try testing.expectEqual(expected, g.clients[0].room);
             g.powerAll();
-            g.give(0, .ability, shell);
+            g.give(0, .ability, card);
         }
         try g.kill(0);
         try testing.expect(!g.body(0).core_power);
@@ -677,7 +677,7 @@ test "death starts over in a new world, and the killer gets the credit" {
     try testing.expect(g.seat(0).home != lost and g.seat(0).life != life);
     try testing.expectEqual(null, g.match().landById(lost));
     try testing.expectEqual(g.seat(0).home, g.clients[0].land);
-    try testing.expectEqual(0, g.body(0).abilities);
+    try testing.expectEqual(1 << @backingInt(sim.Ability.clearance), g.body(0).abilities);
     try testing.expectEqual(1, g.body(0).bag.len);
     try testing.expectEqual(1, g.clients[0].map.count());
 }
@@ -754,6 +754,49 @@ test "walking through a door builds the next room and updates the map" {
     try testing.expectEqual(2, built);
 }
 
+test "hunters close behind come through the door, and others stay" {
+    for ([_]sim.defs.Species{ .sentry, .skitter }) |species| {
+        const g = try Rig.create(1, .{});
+        defer g.destroy();
+        const n = g.node(0);
+        const e = for (n.exits()) |e| {
+            if (e.gate == .none and !e.secret and (e.side == .left or e.side == .right)) break e;
+        } else return error.SkipZigTest;
+        const tile = sim.RoomBuilder.doorTile(n, e);
+        g.clear(0);
+        g.warp(0, .init(px(tile.x, 8), px(tile.y, -4)));
+        const old = g.room(0);
+        const beast = old.spawnCreature(species, g.ent(0).pos, false);
+        beast.data.creature.target = g.ent(0).ref();
+        beast.data.creature.provoked = 100;
+        const uid = beast.uid;
+        old.flush();
+        g.clients[0].held = press(e.side);
+        for (0..60) |_| {
+            try g.run(1);
+            if (g.seat(0).room.? == e.neighbor) break;
+        } else return error.NeverCrossed;
+        g.clients[0].held = .{};
+        const follows = species == .sentry;
+        try testing.expectEqual(follows, old.resolve(.{ .uid = uid }) == null);
+        try testing.expectEqual(@intFromBool(follows), g.match().follower_len);
+        const before = count(g.room(0), species);
+        g.ent(0).invuln = 1000;
+        for (0..200) |_| {
+            if (g.match().follower_len == 0) break;
+            try g.run(1);
+        }
+        try testing.expectEqual(before + @intFromBool(follows), count(g.room(0), species));
+        try testing.expectEqual(0, g.match().follower_len);
+    }
+}
+
+fn count(r: *sim.Room, species: sim.defs.Species) usize {
+    var n: usize = 0;
+    for (r.ents()) |*e| n += @intFromBool(e.is(species));
+    return n;
+}
+
 test "the map hides secret doors until they are used" {
     var found: usize = 0;
     for (0..12) |seed| {
@@ -800,6 +843,7 @@ test "every door works in practice" {
         for (0..14) |_| {
             const n = g.node(0);
             g.clear(0);
+            g.room(0).lockdown = .over;
             g.ent(0).hp = 1e6;
             var best: ?World.Exit = null;
             for (n.exits()) |e| {
@@ -958,4 +1002,175 @@ test "matches are separate" {
     try testing.expectEqual(1, g.server.matches[1].?.online());
     try testing.expectEqual(1, g.clients[16].last[@backingInt(protocol.Message.roster)].items[0]);
     try testing.expect(!g.clients[16].said("P1 OPENED"));
+}
+
+const Way = struct { from: u16, exit: World.Exit };
+
+/// A side door from a vein that opens, to another vein or out of the veins.
+fn wayFromVein(w: *const World, to_vein: bool) ?Way {
+    for (w.rooms) |*n| {
+        if (n.theme != .unox_vein or n.kind != .normal) continue;
+        for (n.exits()) |e| {
+            const to = &w.rooms[e.neighbor];
+            if (e.side.isWall() and e.gate == .none and !e.secret and to.kind == .normal and (to.theme == .unox_vein) == to_vein) return .{ .from = n.id, .exit = e };
+        }
+    }
+    return null;
+}
+
+/// Puts the player at a door with the unoxcyte close behind, and has them walk through.
+fn flee(g: *Rig, way: Way) !void {
+    const land = g.seat(0).land;
+    try g.place(0, land, way.from, null);
+    g.clear(0);
+    const p = &land.prowler;
+    try testing.expect(p.room != way.from or p.uid == null);
+    const tile = sim.RoomBuilder.doorTile(g.node(0), way.exit);
+    g.warp(0, .init(px(tile.x, 8), px(tile.y, -4)));
+    const away: f32 = if (way.exit.side == .left) 130 else -130;
+    try testing.expect(p.summon(land.rooms[p.room], g.room(0), way.from, g.ent(0).pos.add(.init(away, 0))));
+    g.ent(0).invuln = 1000;
+    g.clients[0].held = press(way.exit.side);
+    for (0..60) |_| {
+        try g.run(1);
+        if (g.seat(0).room.? == way.exit.neighbor) break;
+    } else return error.NeverCrossed;
+    g.clients[0].held = .{};
+    g.ent(0).invuln = 1000;
+}
+
+fn seedWith(to_vein: bool) !*Rig {
+    for (1..20) |seed| {
+        const g = try Rig.create(1, .{ .match = .{ .seed = seed } });
+        if (wayFromVein(&g.seat(0).land.world, to_vein) != null) return g;
+        g.destroy();
+    }
+    return error.NoSuchWorld;
+}
+
+test "the unoxcyte follows from vein to vein" {
+    const g = try seedWith(true);
+    defer g.destroy();
+    const land = g.seat(0).land;
+    const way = wayFromVein(&land.world, true).?;
+    try flee(g, way);
+    try testing.expectEqual(0, count(land.rooms[way.from].?, .unoxcyte));
+    for (0..60 * 15) |_| {
+        if (count(g.room(0), .unoxcyte) == 1) break;
+        try g.run(1);
+    } else return error.NeverCame;
+    try testing.expectEqual(way.exit.neighbor, land.prowler.room);
+}
+
+test "the unoxcyte follows out of its veins by one door, and soon goes back" {
+    const g = try seedWith(false);
+    defer g.destroy();
+    const land = g.seat(0).land;
+    const way = wayFromVein(&land.world, false).?;
+    try flee(g, way);
+    g.clear(0);
+    for (0..60 * 15) |_| {
+        if (count(g.room(0), .unoxcyte) == 1) break;
+        try g.run(1);
+    } else return error.NeverCame;
+    for (0..60 * 60) |_| {
+        g.ent(0).invuln = 1000;
+        if (count(g.room(0), .unoxcyte) == 0) break;
+        try g.run(1);
+    } else return error.NeverLeft;
+    const p = &land.prowler;
+    try testing.expect(!p.dead);
+    for (0..60 * 120) |_| {
+        g.ent(0).invuln = 1000;
+        try g.run(1);
+        try testing.expect(land.world.rooms[p.room].theme == .unox_vein);
+    }
+    try testing.expectEqual(0, count(g.room(0), .unoxcyte));
+}
+
+test "the unoxcyte is waiting in its lair, keeps its wounds and stays dead" {
+    const g = try Rig.create(1, .{});
+    defer g.destroy();
+    const land = g.seat(0).land;
+    const p = &land.prowler;
+    try testing.expect(land.world.rooms[p.room].theme == .unox_vein);
+    const lair = p.room;
+    try g.place(0, land, lair, null);
+    try g.run(2);
+    try testing.expectEqual(1, count(g.room(0), .unoxcyte));
+    const e = g.room(0).resolve(.{ .uid = p.uid.? }).?;
+    try testing.expect(e.pos.dist(g.ent(0).pos) > 100);
+    _ = g.room(0).hurt(e, 500, .energy, .none, .zero);
+    try g.place(0, land, 0, null);
+    try testing.expectEqual(null, p.uid);
+    try testing.expect(p.ent.hp < p.ent.max_hp - 400);
+    try g.place(0, land, lair, null);
+    g.ent(0).invuln = 1000;
+    try testing.expect(p.uid != null or p.summon(land.rooms[p.room], g.room(0), lair, g.ent(0).pos));
+    _ = g.room(0).hurt(g.room(0).resolve(.{ .uid = p.uid.? }).?, 9999, .energy, g.ent(0).ref(), .zero);
+    try g.run(10);
+    try testing.expect(p.dead);
+    try testing.expect(g.clients[0].said("KILLED THE UNOXCYTE"));
+    try g.place(0, land, 0, null);
+    try g.place(0, land, lair, null);
+    try g.run(120);
+    try testing.expectEqual(0, count(g.room(0), .unoxcyte));
+}
+
+test "the unoxcyte wanders its veins and never leaves them by itself" {
+    const g = try Rig.create(1, .{});
+    defer g.destroy();
+    const land = g.seat(0).land;
+    const p = &land.prowler;
+    var moved = false;
+    const lair = p.room;
+    for (0..60 * 60 * 5) |_| {
+        g.match().tick();
+        moved = moved or p.room != lair;
+        try testing.expect(land.world.rooms[p.room].theme == .unox_vein);
+    }
+    try testing.expect(moved);
+    try testing.expect(!p.dead);
+}
+
+test "a radar in hand shows the unoxcyte and other players up to two rooms away" {
+    const g = try Rig.create(2, .{});
+    defer g.destroy();
+    const land = g.seat(0).land;
+    const last = &g.clients[0].last[@backingInt(protocol.Message.radar)];
+    land.prowler.dead = true;
+    const near = g.node(0).exits()[0].neighbor;
+    try g.place(1, land, near, null);
+    g.ent(1).invuln = 1000;
+    try g.run(60);
+    try testing.expectEqual(0, g.clients[0].count(.radar));
+    g.give(0, .weapon, @backingInt(sim.defs.WeaponType.radar));
+    try g.run(60);
+    try testing.expectEqual(1, last.items[0]);
+    try testing.expectEqual(g.match().idOf(g.seat(1)), last.items[1]);
+    const n = &land.world.rooms[near];
+    const x = std.mem.readInt(i16, last.items[2..4], .little);
+    try testing.expect(x >= n.x * 32 and x <= (n.x + n.cw) * 32);
+
+    land.prowler.dead = false;
+    land.prowler.room = near;
+    land.prowler.due = std.math.maxInt(u64);
+    land.prowler.moving = true;
+    try g.run(60);
+    try testing.expectEqual(2, last.items[0]);
+    g.room(0).selectLayout(g.ent(0), 4);
+    try g.run(60);
+    try testing.expectEqual(0, last.items[0]);
+
+    g.room(0).selectLayout(g.ent(0), 0);
+    var far: ?u16 = null;
+    for (land.world.rooms) |*o| {
+        var walk: World.Walk = undefined;
+        World.route(land.world.rooms, 0, o.id, &walk);
+        if (walk.hops() > 6 and o.kind == .normal) far = o.id;
+    }
+    land.prowler.dead = true;
+    try g.place(1, land, far.?, null);
+    try g.run(60);
+    try testing.expectEqual(0, last.items[0]);
 }

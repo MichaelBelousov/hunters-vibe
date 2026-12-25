@@ -144,7 +144,7 @@ public partial class InventoryPanel : Control
     static Color Tint(Item i) => i.Kind switch
     {
         PickupKind.Weapon => new Color(0.24f, 0.22f, 0.16f), PickupKind.Module => new Color(0.14f, 0.23f, 0.28f),
-        PickupKind.Ability => new Color(0.26f, 0.17f, 0.32f), PickupKind.Medkit => new Color(0.3f, 0.15f, 0.16f), _ => new Color(0.15f, 0.22f, 0.17f),
+        PickupKind.Ability => new Color(0.26f, 0.17f, 0.32f), PickupKind.Medkit => new Color(0.3f, 0.15f, 0.16f), PickupKind.Part => new Color(0.26f, 0.17f, 0.32f), _ => new Color(0.15f, 0.22f, 0.17f),
     };
 
     void Grid(Zone z)

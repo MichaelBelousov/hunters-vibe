@@ -2,13 +2,13 @@ using System.Numerics;
 
 namespace Bounty.Core.Sim;
 
-public enum EntKind : byte { Player, Creature, Shot, Pickup, Flora, Crate, Lamp, Terminal, Portal, Boss, Bank, Generator }
+public enum EntKind : byte { Player, Creature, Shot, Pickup, Flora, Crate, Lamp, Terminal, Portal, Boss, Bank, Generator, Lock }
 public enum PortalState : byte { Off, Searching, Open }
 public enum ShotKind : byte { Bullet, Pellet, Missile, Bomb, Napalm, IceShard, Bolt, Orb, Ember, Seeker, Flame, Grenade, Swap, Disc, WallSeed, Mine }
-public enum PickupKind : byte { Weapon, Ability, Ingredient, Module, Medkit }
+public enum PickupKind : byte { Weapon, Ability, Ingredient, Module, Medkit, Part }
 
 [Flags]
-public enum EntFlags : ushort { None = 0, Left = 1, Burning = 2, Wet = 4, Stunned = 8, Hidden = 16, Elite = 32, Ground = 64, Act = 128, Frozen = 256 }
+public enum EntFlags : ushort { None = 0, Left = 1, Burning = 2, Wet = 4, Stunned = 8, Hidden = 16, Elite = 32, Ground = 64, Act = 128, Frozen = 256, Fed = 512, Jet = 1024 }
 
 public enum AiState : byte { Idle, Chase, Windup, Attack, Recover }
 
@@ -22,7 +22,7 @@ public enum BossMove : byte { Dormant, Idle, Fan, Floor, Beam, Seekers, Drones }
 
 public enum FxKind : byte
 {
-    Muzzle, Tracer, Arc, Beam, Slash, Explosion, Fireball, Spark, Blood, Death, Steam, Pulse, Splash, Shatter, Number, Warn, Teleport, Dust, Deflect, Heal, Frost, Combo
+    Muzzle, Tracer, Arc, Beam, Slash, Explosion, Fireball, Spark, Blood, Death, Steam, Pulse, Splash, Shatter, Number, Warn, Teleport, Dust, Deflect, Heal, Frost, Combo, Thrust
 }
 
 public readonly record struct Fx(FxKind Kind, Vector2 A, Vector2 B, byte P);

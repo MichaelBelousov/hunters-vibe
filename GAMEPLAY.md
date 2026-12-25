@@ -4,7 +4,7 @@ Exact weapon numbers live in `sim/src/defs.zig`; if this file disagrees, the cod
 
 ## Biomes
 
-Any biome can appear in any ring, and you can start in any of them. Bases and living tunnels come in patches; the others are
+Any biome can appear in any ring, and you can start in any of them. Bases and unox ship veins come in patches; the others are
 mixed room by room. Security, vault, generator and core rooms are always bases. Portal halls keep a metal floor but take
 on the look of their biome.
 
@@ -12,13 +12,62 @@ on the look of their biome.
 | --- | --- | --- | --- | --- |
 | Base | 20% | Unbreakable conductive hull, ladders, glass tanks of water or lava, most lamps and crates | Sentry, skitter, stalker (more in deeper rings) | Shard bloom |
 | Cavern | 18% | Rock and dirt hills, some crystal, dry or flooded pits | Skitter, burrower, mosshorn, bulwark | Glow cap |
-| Living | 16% | Veined flesh tunnels, small pools. Cut walls heal after 10 to 16 seconds and anger phages | Phage, burrower, skitter | Bladder |
+| Unox ship vein | 16% | Veined flesh tunnels, small pools. Cut walls heal after 10 to 16 seconds and anger phages | Phage, burrower, skitter | Bladder |
 | Fungal | 14% | Most surfaces covered in flammable moss, small pools | Mosshorn, skitter, volt jelly, burrower | Glow cap |
 | Ice | 12% | Slippery, meltable ice, the most crystal, water pits | Rimewing, stalker, bulwark, mosshorn | Frost lily |
 | Flooded | 11% | Deep water, some moss, ladders | Volt jelly, skitter, bulwark | Glow cap |
 | Magma | 9% | Lava pits and pools, obsidian, ladders | Emberback, burrower, stalker | Fire bulb |
 
-Shoal eels appear in any room with enough deep water. Cavern, fungal, ice and living rooms are climbed mostly by hills.
+Shoal eels appear in any room with enough deep water. Cavern, fungal, ice and unox ship vein rooms are climbed
+mostly by hills. Corridors vary from 4 to 10 tiles high, and some rooms outside bases and veins have a pinch only 3 tiles high.
+
+### Lockdowns
+
+About a third of the ordinary base rooms that have space for it are rigged. Once you are well
+inside, blast doors shut every exit and 2 to 4 security terminals rise out of the floor in opposite corners. Destroy them all
+to open the doors. It happens once per room.
+
+### Creatures
+
+| Creature | Players | Attacks other creatures | Eats |
+| --- | --- | --- | --- |
+| Skitter | Attacks on sight | Phages, and badly wounded skitters | Biomass, chitin |
+| Bulwark | Fights back | Any bulwark that comes close | Biomass |
+| Volt jelly | Fights back | - | Circuits |
+| Burrower | Hunts | Skitters, mosshorns | Biomass, chitin |
+| Emberback | Fights back | - | Volatiles |
+| Rimewing | Attacks on sight | Skitters, mosshorns | Biomass, crystal |
+| Stalker | Hunts | Skitters, mosshorns, emberbacks, burrowers, any stalker that comes close | Biomass |
+| Sentry | Hunts | Everything but sentries | Nothing |
+| Mosshorn | Fights back, as a herd | - | Biomass |
+| Shoal eel | Attacks on sight in water | Skitters and mosshorns in water | Biomass, chitin |
+| Phage | Attacks whoever cuts the walls | Skitters, burrowers | Biomass |
+
+- Any creature fights back against whatever hurts it, creatures included.
+- Creatures that would attack each other rarely share a room: only about 1 in 14 rooms has such a mix.
+- Hunger is just as rare, and a property of the room. Only in a hungry room do predators go for other creatures, from 5 to 40
+  seconds after you first see them. A kill keeps them full for 20 seconds, during which they leave you alone too. Sentries
+  and rivals need no hunger.
+- Feeding: drop an ingredient near a creature that eats it. It comes over, eats one, heals a little and stays peaceful for 45
+  seconds, shown by a green heart. Hurting it ends that. Loot that nobody dropped on purpose does not count.
+- Hunters find you anywhere in a room, 3 seconds after you enter, around walls and up ladders. Up to two that are close behind
+  follow you through a door. Only sentries follow through a door in the ceiling.
+
+### Boss: unoxcyte
+
+Nicknamed "meatballs", but the player only ever sees "unoxcyte". A corridor-sized blob of living tissue, one per world, that
+starts in an unox ship vein. Not to be confused with the Ledger, which guards the core.
+
+- **Body:** 1600 health and slow, about half your running speed. It flows over ledges and up walls, and squeezes flatter or
+  taller to fit. Fire and blades hurt it more, bullets less, and it cannot be swapped.
+- **Hunt:** it follows you around the room and through doors. Outside the veins it goes no further than the first room, and
+  turns back after about 12 seconds. Keycard doors and 3-tile pinches stop it. The blast
+  doors of a lockdown do not: it oozes past them.
+- **Suck:** lips form on the side facing you, then pull you in from up to 84 pixels away.
+- **Grip:** once it has you, you cannot move and lose 5 health every half second. About 10 attacks or 150 damage make it let
+  go. Freezing it works too.
+- **Afterwards:** it keeps its wounds between rooms. Killing it drops food, two modules, two medkits and a weapon, and it stays
+  dead in that world.
 
 ### Plants
 
@@ -47,8 +96,7 @@ Destroying a plant triggers its effect and drops an ingredient. About a quarter 
 
 Health comes back at 1 per second once you have gone 5 seconds without losing any.
 
-Lava also deals 45 damage per second. The thermal shell makes you immune to all fire and lava damage. Dashing avoids all
-damage. Your own explosions deal 35% to you.
+Lava also deals 45 damage per second. Dashing avoids all damage. Your own explosions deal 35% to you.
 
 ### Combos
 
@@ -75,6 +123,19 @@ The first six show their name on screen.
 | Lightning | Runs through whole pools, hull, metal platforms and energy walls |
 | Laser | Reflects off crystal, energy walls and stalkers. Melts ice, lights moss, boils water |
 | Explosions | Dig through soft ground, set off other explosives, crack tanks |
+
+## Abilities
+
+Worn in the body grid, kept until you die, and never needed to open anything. Finding one again upgrades it, twice at most.
+A world has 13 to find, one in each vault and the rest spread as evenly as weapons.
+
+| Ability | Use | Level 1 / 2 / 3 |
+| --- | --- | --- |
+| Phase dash | Shift. Nothing can hurt you during a dash | 0.55 / 0.42 / 0.3 seconds between dashes |
+| Rocket jump | Jump again in mid-air | 1 / 2 / 3 extra jumps |
+| Power jump | Every jump, also off walls and in mid-air, sends out a shockwave. Blast damage, at most every 0.3 seconds | 18 / 28 / 38 damage within 42 / 50 / 58 pixels |
+| Jetpack | Press jump again in mid-air and hold. Refills when you land. With a rocket jump, those come first | 0.7 / 1.1 / 1.5 seconds of thrust |
+| Thermal shell | Immune to fire and lava | Cannot be upgraded |
 
 ## Weapons
 
@@ -103,6 +164,7 @@ Numbers are small / large. Uses are how many shots (or seconds of beam) a new la
 | Mine layer | Mine launcher | Blast | 62 / 3x66 | 2.2 / 1.4 | 3 / 5 | 2.6 / 2.0 | 60 |
 | Swap gun | Swap cannon | Energy | 8 / 24 | 1.4 / 1.7 | 3 / 6 | 2.2 / 1.6 | 110 |
 | Wall projector | Rampart | Energy | 4 on touch | 2 / 1.7 | 2 / 4 | 4.0 / 2.8 | 60 |
+| Radar | - | Tool | - | - | - | - | - |
 
 ### How they behave
 
@@ -123,4 +185,6 @@ Numbers are small / large. Uses are how many shots (or seconds of beam) a new la
 - **Bombs:** stick where they land. Tap to throw, hold or press F to detonate.
 - **Mines:** stick anywhere and explode when anyone but you comes near, or on F. Up to 5 / 10 at once.
 - **Swap gun, swap cannon:** the cannon shoots further and leaves the target stunned for a second.
+- **Radar:** does nothing but show the unoxcyte (red) and other hunters (yellow) up to two rooms away on the map while you hold
+  it. Every security room has one.
 - **Walls:** 7 / 12 tiles tall, last 7 / 11 seconds, block shots and people, and hurt anyone but you on touch.

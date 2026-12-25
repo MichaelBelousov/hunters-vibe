@@ -157,6 +157,10 @@ public static class Models
                 v.Box(Hazard, g - 1, c - 4, 2, g + 7, c + 3, 8).Box(Dark, g + 1, c - 4, 8, g + 2.5f, c + 3, 9).Box(Dark, g + 4.5f, c - 4, 8, g + 6, c + 3, 9);
                 v.Ball(Dark, g + 9.5f, c, z, 1.6f, 3.4f, 3).Ball(Red, g + 11, c, z, 1.3f);
                 break;
+            case WeaponType.Radar:
+                v.Box(Olive, g - 1, c - 4, 3, g + 7, c + 3, 7).Box(Dark, g, c - 3, 7, g + 6, c + 1, 8).Ball(Lime, g + 3, c - 1, 8, 1.6f).Box(Dark, g + 1, c + 3, 4, g + 4, c + 6, 6);
+                v.Tube(Steel, g + 7, c - 2, z, g + 11, c - 5, z, 0.8f).Ball(Steel, g + 12, c - 6, z, 1.6f, 4.2f, 3.4f).Ball(Amber, g + 14, c - 6, z, 1.1f);
+                break;
         }
         return v.Bake(new Vector2(c, c));
     }
@@ -378,6 +382,13 @@ public static class Models
                 v.Box(Lime, 4, 11, 9, 9, 12, 10);
                 return v.Bake(new Vector2(9, 14));
             }
+            case EntKind.Lock:
+            {
+                var v = new Voxels(18, 26, 12);
+                v.Box(Gun, 2, 21, 1, 16, 25, 10).Box(Steel, 4, 4, 2, 14, 22, 9).Box(Hazard, 4, 18, 9, 14, 20, 10).Box(Dark, 5, 6, 9, 13, 14, 10);
+                v.Ball(Red, 9, 10, 10, frame % 2 == 0 ? 3 : 2.2f).Tube(Steel, 6, 4, 5, 6, 0, 5, 0.7f).Ball(Red, 6, 0.8f, 5, 1.2f).Tube(Rust, 13, 5, 5, 16, 13, 5, 1).Tube(Rust, 16, 13, 5, 13, 21, 5, 1);
+                return v.Bake(new Vector2(9, 15));
+            }
             case EntKind.Portal:
             {
                 Vector2 h = new(48, 72), mid = h + new Vector2(8, 4);
@@ -484,6 +495,11 @@ public static class Models
                 v.Box(Gun, 3, 3, 2, 13, 13, 8).Box(new[] { Red, Amber, Cyan, White, Violet, Lime }[item % 6], 5.5f, 5.5f, 8, 10.5f, 10.5f, 9);
                 for (int i = 0; i < 3; i++) v.Box(Brass, 1, 4 + i * 3, 4, 15, 5.4f + i * 3, 6);
                 break;
+            case PickupKind.Part:
+                int cut = item % 3;
+                v.Box(Bone, cut == 2 ? 6 : 3, cut == 0 ? 5 : 4, 3, cut == 0 ? 9 : 13, cut == 1 ? 9 : 13, 6).Box(GateRamp(ItemInfo.KeyOf(item)), cut == 2 ? 6 : 3, 6, 6, cut == 0 ? 9 : 13, 8, 7);
+                if (cut != 1) v.Box(Brass, 7, 9.5f, 6, 8.5f, 11.5f, 7);
+                break;
             case PickupKind.Ability when item >= (int)Ability.RedKey:
                 v.Box(Bone, 2, 4, 3, 14, 13, 6).Box(GateRamp((Ability)item), 2, 6, 6, 14, 8, 7).Box(Dark, 4, 9.5f, 6, 8, 11.5f, 7).Box(Brass, 10, 9.5f, 6, 12.5f, 11.5f, 7);
                 break;
@@ -506,8 +522,8 @@ public static class Models
 
     public static Ramp GateRamp(Ability a) => a switch
     {
-        Ability.PhaseDash => Cyan, Ability.GravBoots or Ability.CorePower => Violet, Ability.ThermalShell => Amber,
-        Ability.RedKey => Red, Ability.GreenKey => Lime, _ => White,
+        Ability.PhaseDash => Cyan, Ability.RocketJump or Ability.CorePower => Violet, Ability.PowerJump => Hazard, Ability.Jetpack => Frost, Ability.ThermalShell => Amber,
+        Ability.RedKey or Ability.Clearance => Red, Ability.GreenKey => Lime, _ => White,
     };
 
     public const int GearCell = 18;
@@ -530,8 +546,10 @@ public static class Models
             float y0 = y * c + (On(x, y - 1) ? 0 : 3), y1 = (y + 1) * c - (On(x, y + 1) ? 0 : 3);
             float cx = (x + 0.5f) * c, cy = (y + 0.5f) * c;
             v.Box(body, x0, y0, 1, x1, y1, 7);
-            if (kind == PickupKind.Ability && sub == (int)Ability.GravBoots)
+            if (kind == PickupKind.Ability && (Ability)sub is Ability.RocketJump or Ability.PowerJump)
                 v.Box(Dark, x0, cy - 5, 7, x1, cy - 2, 9).Box(lit, x0, y1 - 3, 7, x1, y1 - 1, 9);
+            else if (kind == PickupKind.Ability && sub == (int)Ability.Jetpack)
+                v.Tube(Gun, cx, y0 + 2, 8, cx, y1 - 2, 8, 5).Box(lit, cx - 3, y == 0 ? y0 + 1 : y1 - 4, 10, cx + 3, y == 0 ? y0 + 4 : y1 - 1, 13);
             else if (kind == PickupKind.Module && sub == (int)Module.Plating)
                 v.Ball(Steel, (x == 0 ? x1 : x0), cy, 5, 11, 7.5f, 6).Box(lit, x == 0 ? x0 + 2 : x1 - 4, cy - 1, 7, x == 0 ? x0 + 4 : x1 - 2, cy + 1, 10);
             else if (kind == PickupKind.Module && sub == (int)Module.Servo)

@@ -53,6 +53,7 @@ public sealed unsafe partial class LocalServer
     [DllImport(SimLib.Lib)] static extern void bh_debug_hurt(nint server, uint slot, float amount, uint by);
     [DllImport(SimLib.Lib)] static extern void bh_debug_power(nint server, uint slot);
     [DllImport(SimLib.Lib)] static extern void bh_debug_win(nint server, uint slot);
+    [DllImport(SimLib.Lib)] static extern byte bh_debug_summon(nint server, uint slot, Vector2* at);
     [DllImport(SimLib.Lib)] static extern void bh_debug_clear(nint server, uint slot);
     [DllImport(SimLib.Lib)] static extern int bh_debug_find(nint server, uint slot, byte kind, int sub, Vector2* pos);
     [DllImport(SimLib.Lib)] static extern void bh_debug_set_tile(nint server, uint slot, int x, int y, byte mat, byte fluid, byte level);
@@ -92,6 +93,8 @@ public sealed unsafe partial class LocalServer
     public void Hurt(uint slot, float amount, uint by = uint.MaxValue) => bh_debug_hurt(Server, slot, amount, by);
     public void PowerOn(uint slot) => bh_debug_power(Server, slot);
     public void Win(uint slot) => bh_debug_win(Server, slot);
+    /// Brings the unoxcyte of the player's world to a point in their room.
+    public bool Summon(uint slot, Vector2 at) => bh_debug_summon(Server, slot, &at) != 0;
     public void ClearCreatures(uint slot) => bh_debug_clear(Server, slot);
 
     /// The first entity of a kind in the player's room, if any.

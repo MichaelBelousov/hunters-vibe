@@ -8,12 +8,19 @@ public enum Zone : byte { Hands, Body, Pack }
 /// Wording of everything that can be carried, and what sim/src/Bag.zig says about it. Items are identified by pickup kind and sub id.
 public static class ItemInfo
 {
+    /// Pieces of all keycards.
+    public const int Parts = 9;
+
+    /// The keycard that a piece belongs to.
+    public static Ability KeyOf(int part) => (Ability)SimLib.KeyOfPart(part);
+
     /// Everything that can be carried, weapons first.
     public static readonly (PickupKind Kind, int Sub)[] All =
         Enumerable.Range(1, (int)WeaponType.Count - 1).Select(i => (PickupKind.Weapon, i))
             .Concat(Enumerable.Range(1, (int)Ability.WhiteKey).Select(i => (PickupKind.Ability, i)))
             .Concat(Enumerable.Range(0, (int)Module.Count).Select(i => (PickupKind.Module, i)))
             .Append((PickupKind.Medkit, 0))
+            .Concat(Enumerable.Range(0, Parts).Select(i => (PickupKind.Part, i)))
             .Concat(Enumerable.Range(0, (int)Ingredient.Count).Select(i => (PickupKind.Ingredient, i))).ToArray();
 
     static bool Is(PickupKind kind, int sub, ItemTraits t) => (SimLib.Traits(kind, sub) & t) != 0;
@@ -28,6 +35,7 @@ public static class ItemInfo
         PickupKind.Ability => AbilityInfo.Name((Ability)sub),
         PickupKind.Ingredient => ((Ingredient)sub).ToString().ToUpperInvariant(),
         PickupKind.Medkit => "MEDKIT",
+        PickupKind.Part => AbilityInfo.Name(KeyOf(sub)) + " PIECE",
         _ => (Module)sub switch
         {
             Module.Vital => "VITAL HARNESS", Module.Overclock => "OVERCLOCK COIL", Module.Capacitor => "CAPACITOR PACK",
@@ -39,8 +47,16 @@ public static class ItemInfo
     {
         PickupKind.Weapon => WeaponInfo.Of((WeaponType)sub).Hint,
         PickupKind.Ability => AbilityInfo.Hint((Ability)sub),
-        PickupKind.Ingredient => "crafting ingredient",
+        PickupKind.Ingredient => (Ingredient)sub switch
+        {
+            Ingredient.Biomass => "for crafting. drop it to calm most beasts",
+            Ingredient.Chitin => "for crafting. skitters, burrowers and eels eat it",
+            Ingredient.Volatile => "for crafting. emberbacks eat it",
+            Ingredient.Crystal => "for crafting. rimewings eat it",
+            _ => "for crafting. volt jellies eat it",
+        },
         PickupKind.Medkit => "heals 45. press H or right click",
+        PickupKind.Part => "three different ones make the card",
         _ => (Module)sub switch
         {
             Module.Vital => "+20 health while worn", Module.Overclock => "fire 10% faster while worn",
@@ -91,5 +107,7 @@ public sealed class Inventory
     public int Count(PickupKind kind, int sub) => Items.Where(i => i.Is(kind, sub)).Sum(i => i.Count);
 
     public bool WouldMove(Item item, Zone z, int x, int y, int rot) => SimLib.WouldMove(this, item, z, x, y, rot);
+    /// Whether another one of these would be of any use.
+    public bool Wants(PickupKind kind, int sub) => SimLib.Wants(this, kind, sub);
     public bool CanCraft(int recipe) => SimLib.CanCraft(this, recipe);
 }

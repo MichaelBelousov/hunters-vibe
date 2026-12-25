@@ -89,6 +89,8 @@ public sealed class GameClient
     public int BagVersion { get; private set; }
     public Dictionary<int, Dictionary<int, RoomView>> Maps { get; } = new();
     public Dictionary<int, List<(int X, int Y, RoomKind Kind)>> Markers { get; } = new();
+    /// What the radar in hand finds: 0 for the unoxcyte or a player's id, and where in cells of the map.
+    public List<(int Who, float X, float Y)> Radar { get; } = new();
     public List<RosterEntry> Roster { get; } = new();
     public List<string> Toasts { get; } = new();
     /// Small things picked up since the interface last emptied this.
@@ -276,6 +278,7 @@ public sealed class GameClient
                 Victor = null;
                 Maps.Clear();
                 Markers.Clear();
+                Radar.Clear();
                 break;
             case Wire.Message.Room: ReadRoom(r); break;
             case Wire.Message.Tiles: ReadTiles(r); break;
@@ -314,6 +317,10 @@ public sealed class GameClient
                 (Alive, Hp) = (false, 0);
                 _pending.Clear();
                 Room?.Ghosts.Remove(Room.SelfId);
+                break;
+            case Wire.Message.Radar:
+                Radar.Clear();
+                for (int i = 0, n = r.U8(); i < n; i++) Radar.Add((r.U8(), (short)r.U16() / 32f, (short)r.U16() / 32f));
                 break;
             case Wire.Message.Victory: Victor = (r.U8(), r.Text()); break;
         }
@@ -396,8 +403,8 @@ public sealed class GameClient
         _commands.RemoveAll(c => (short)(c.Seq - done) <= 0);
         var m = new MoveState
         {
-            Pos = r.V2(), Vel = r.V2(), DashDir = r.V2(), Coyote = r.F32(), Buffer = r.F32(), DashTime = r.F32(), DashCool = r.F32(), DropTime = r.F32(),
-            Face = r.I8(), Wall = r.I8(), Kicked = r.I8(), AirJumps = r.U8(), Ground = r.Bool(), Climb = r.Bool(), Prev = (Btn)r.U16(),
+            Pos = r.V2(), Vel = r.V2(), DashDir = r.V2(), Coyote = r.F32(), Buffer = r.F32(), DashTime = r.F32(), DashCool = r.F32(), DropTime = r.F32(), Fuel = r.F32(),
+            Face = r.I8(), Wall = r.I8(), Kicked = r.I8(), AirJumps = r.U8(), Ground = r.Bool(), Climb = r.Bool(), Jet = r.Bool(), Held = r.Bool(), Prev = (Btn)r.U16(),
         };
         Hp = r.F32();
         MaxHp = r.F32();
@@ -439,7 +446,7 @@ public sealed class GameClient
 
     void ReadInventory(WireReader r)
     {
-        Abilities = r.U8();
+        Abilities = (int)r.U32();
         Bag.Items.Clear();
         for (int i = 0, n = r.U8(); i < n; i++)
         {

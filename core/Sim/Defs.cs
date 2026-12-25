@@ -10,7 +10,7 @@ public enum WeaponType : byte
     None, Sidearm, MachineGun, Shotgun, Sniper, Laser, Lightning, Saber, Halberd, Nunchuks, Missiles, Bombs, Napalm,
     FreezeRay, FlameThrower, Grenades, Swapper, Ricochet, WallGun, Mines,
     Smg, SawnOff, HandCannon, LaserPistol, ShockPistol, MicroSeekers, NapalmPistol, FrostPistol, Torch, GrenadePistol,
-    SwapCannon, DiscCannon, Rampart, MineLauncher, BombLauncher, Count
+    SwapCannon, DiscCannon, Rampart, MineLauncher, BombLauncher, Radar, Count
 }
 
 public enum Module : byte { Vital, Overclock, Capacitor, Plating, Servo, Loader, Count }
@@ -58,6 +58,7 @@ public sealed record WeaponInfo(string Name, string Hint, int Hands, int Mag, fl
         ("RAMPART", "taller walls that last longer"),
         ("MINE LAUNCHER", "throws three mines at a time / F: detonate"),
         ("BOMB LAUNCHER", "tap: launch far, hold: detonate"),
+        ("RADAR", "while held, the map shows hunters and the unoxcyte up to 2 rooms away"),
     };
 
     static readonly WeaponInfo[] Table = Words.Select((w, i) =>
@@ -75,12 +76,12 @@ public sealed record WeaponInfo(string Name, string Hint, int Hands, int Mag, fl
 
 public enum Species : byte
 {
-    Skitter, Bulwark, VoltJelly, Burrower, Emberback, Rimewing, Stalker, Sentry, Mosshorn, Eel, Phage, Count
+    Skitter, Bulwark, VoltJelly, Burrower, Emberback, Rimewing, Stalker, Sentry, Mosshorn, Eel, Phage, Unoxcyte, Count
 }
 
 public sealed record SpeciesInfo(string Name, bool Flies, float HalfW, float HalfH)
 {
-    static readonly string[] Names = { "SKITTER", "BULWARK", "VOLTJELLY", "BURROWER", "EMBERBACK", "RIMEWING", "STALKER", "SENTRY", "MOSSHORN", "SHOAL EEL", "PHAGE" };
+    static readonly string[] Names = { "SKITTER", "BULWARK", "VOLTJELLY", "BURROWER", "EMBERBACK", "RIMEWING", "STALKER", "SENTRY", "MOSSHORN", "SHOAL EEL", "PHAGE", "UNOXCYTE" };
 
     static readonly SpeciesInfo[] Table = Names.Select((name, i) =>
     {
@@ -108,7 +109,9 @@ public static class AbilityInfo
     public static string Name(Ability a) => a switch
     {
         Ability.PhaseDash => "PHASE DASH",
-        Ability.GravBoots => "GRAV BOOTS",
+        Ability.RocketJump => "ROCKET JUMP",
+        Ability.PowerJump => "POWER JUMP",
+        Ability.Jetpack => "JETPACK",
         Ability.ThermalShell => "THERMAL SHELL",
         Ability.RedKey => "RED KEYCARD",
         Ability.GreenKey => "GREEN KEYCARD",
@@ -119,9 +122,11 @@ public static class AbilityInfo
 
     public static string Hint(Ability a) => a switch
     {
-        Ability.PhaseDash => "SHIFT to dash. Dashing passes phase gates.",
-        Ability.GravBoots => "Jump again in mid-air. Opens grav gates.",
-        Ability.ThermalShell => "Immune to fire and lava. Opens thermal gates.",
+        Ability.PhaseDash => "SHIFT to dash through shots and enemies. Better ones dash more often.",
+        Ability.RocketJump => "Jump again in mid-air. Better ones do it more times.",
+        Ability.PowerJump => "Every jump hits enemies around your feet.",
+        Ability.Jetpack => "Press jump again in mid-air and hold it to fly for a moment.",
+        Ability.ThermalShell => "Immune to fire and lava.",
         _ => "Opens doors of its color, in any world.",
     };
 }

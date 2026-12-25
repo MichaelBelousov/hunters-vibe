@@ -29,7 +29,7 @@ export, because Godot 4.4 cannot export C# projects to the web and browsers cann
 These are the defaults. Every key can be changed under Controls in the pause menu (Escape), where each action takes two.
 
 A/D move, Space jump (hold to swim up), S+Space drop through platforms, W/S climb ladders (jump to let go), mouse aims, left/right click fire
-the left/right hand. 1 to 5 pick a loadout and the mouse wheel steps through them, E use, H use a medkit, F detonate bombs, Shift dash (once found), I (or Tab)
+the left/right hand. 1 to 5 pick a loadout and the mouse wheel steps through them, E use, H use a medkit, F detonate bombs, Shift dash (once found), Space again in mid-air for a rocket jump or a jetpack (once found), I (or Tab)
 inventory and crafting, M map. Jumping while against a wall kicks you away from it, once per wall until you land, so
 cliffs have to be climbed by their slopes.
 
@@ -73,13 +73,15 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 
 - A world is 90 to 115 rooms in rings around the core. The core and the generator are each 12 to 15 rooms from where you
   start, in different directions, with side loops along the way. Rooms are built as you reach them.
-- Caverns, fungal, ice and living rooms are climbed over hills and shelves; bases and the rest use ladders.
+- Caverns, fungal, ice and unox ship vein rooms are climbed over hills and shelves; bases and the rest use ladders.
 - The map (M) shows only rooms you have been in, with their doors. Gold doors are untried, other colors are locked, and
-  secret doors stay off the map until you break through the dirt that hides them. Survey terminals mark the ring's vault
-  and portal, never the security room, the generator or the core.
-- Each ring's vault is behind doors that need that ring's keycard, found in its security room.
-- Each ring has a vault holding an ability and a portal room whose inward gate needs that ability, so you always go back
-  through a portal room to get deeper. Gated caches in earlier rings reward returning later.
+  secret doors stay off the map until you break through the dirt that hides them. Survey terminals mark the ring's vault,
+  its portal and a keycard piece you still need, never the generator or the core.
+- Doors only ever need keycards, and the core door also power. Each ring has one keycard in three pieces: one in its security
+  room and two in ordinary rooms you can reach without it. The third piece you pick up makes the card.
+- A ring's keycard opens its vault and the way inward from its portal room, so you always go back through a portal room to
+  get deeper. Locked caches in earlier rings reward returning later.
+- Abilities and weapons are spread evenly over the rooms. Abilities open nothing. See `GAMEPLAY.md` for what they do.
 - Every portal is a join between two worlds: it leads to one portal in one other player's world, and back.
 - Your portals start dead. Starting the generator, in a room of the outer ring, brings them all to life. Each then joins
   a portal of the same ring in another powered world and stays joined until one of the worlds is gone. Until you start
@@ -87,6 +89,8 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 - The counter at the foot of a portal shows how often it has been used: if yours moved and it was not you, someone came through.
 - Dying ends the run: you restart with a sidearm in a brand new world, with no abilities or map. What you carried drops
   where you fell, and killing a player also pays out their bounty. Your old world lasts until any visitors leave it.
+- One unoxcyte hunts you in each world, starting from an unox ship vein. A radar in hand shows it on the map.
+- Some base rooms lock down until you destroy their security terminals.
 - The Ledger only wakes for the world's owner. Break its three banks to open the shutter over the core.
 
 ## Things that interact
@@ -108,7 +112,10 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 | Explosions | Dig rock, chain bombs, crack fluid tanks |
 | Melee | Deflects shots and missiles, bats your own bombs |
 | Seekers | Go for the hottest target, so set it on fire first |
-| Cutting living walls | They heal after a while, and phages come for whoever did it |
+| Cutting vein walls | They heal after a while, and phages come for whoever did it |
+| Dropping food | Creatures that eat it stop fighting for 45 seconds, unless someone hurts them |
+| Hungry predators | In a few rooms, hunt other creatures and rest after a kill. Rivals fight their own kind |
+| Power jump | Its shockwave hits everything around your feet and shatters what is frozen |
 | Popping a bladder | Launches everything near it |
 | Water on lava, frost | Makes obsidian; frost also turns water to ice |
 

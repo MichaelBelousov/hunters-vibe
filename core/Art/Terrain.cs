@@ -18,14 +18,14 @@ public sealed class TerrainPainter
 
     public static float RockHue(Theme t) => t switch
     {
-        Theme.Cavern => 262, Theme.Fungal => 165, Theme.Flooded => 205, Theme.Ice => 218, Theme.Magma => 8, Theme.Living => 318, _ => 225,
+        Theme.Cavern => 262, Theme.Fungal => 165, Theme.Flooded => 205, Theme.Ice => 218, Theme.Magma => 8, Theme.UnoxVein => 318, _ => 225,
     };
 
     public TerrainPainter(Theme theme, ulong seed)
     {
         _rock = new Ramp(RockHue(theme), theme == Theme.Base ? 0.12f : 0.24f, 0.33f);
         _base = theme == Theme.Base;
-        _alive = theme == Theme.Living;
+        _alive = theme == Theme.UnoxVein;
         _seed = seed;
         _veins = new Veins(seed, 21, 17, 1.75f);
     }
@@ -104,7 +104,7 @@ public sealed class TerrainPainter
         }
     }
 
-    /// Steel rungs in bases, planks on rope in caves, sinew in the living tunnels.
+    /// Steel rungs in bases, planks on rope in caves, sinew in unox ship veins.
     (Rgb, byte) Rungs(int x, int wy, bool lip)
     {
         Ramp r = _alive ? Root : _base ? Grate : Dirt;
@@ -198,7 +198,7 @@ public sealed class TerrainPainter
         for (int x = 0; x < BackSize; x++)
         {
             float v;
-            if (theme == Theme.Living)
+            if (theme == Theme.UnoxVein)
             {
                 float rib = MathF.Sin((x + 14 * MathF.Sin(y / 256f * MathF.Tau * 2)) / 256f * MathF.Tau * 5);
                 var (d, below, r) = veins.Sample(x, y);

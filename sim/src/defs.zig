@@ -39,6 +39,7 @@ pub const WeaponType = enum(u8) {
     rampart,
     mine_launcher,
     bomb_launcher,
+    radar,
 
     pub fn info(t: WeaponType) WeaponInfo {
         return weapons[@backingInt(t)];
@@ -123,6 +124,7 @@ const weapons = [count(WeaponType)]WeaponInfo{
     .{ .hands = 2, .type = .energy, .base = .wall_gun, .damage = 0, .cooldown = 0.6, .mag = 4, .reload = 2.8, .life = 60 }, // rampart
     .{ .hands = 2, .type = .blast, .base = .mines, .damage = 66, .cooldown = 0.7, .mag = 5, .reload = 2, .life = 60 }, // mine_launcher
     .{ .hands = 2, .type = .blast, .base = .bombs, .damage = 92, .cooldown = 0.4, .mag = 7, .reload = 2, .life = 100 }, // bomb_launcher
+    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 1, .mag = 0, .reload = 0, .life = 0 }, // radar
 };
 
 pub const loot = struct {
@@ -159,16 +161,34 @@ pub const Species = enum(u8) {
     mosshorn,
     eel,
     phage,
+    unoxcyte,
 
     pub fn info(s: Species) *const SpeciesInfo {
         return &species[@backingInt(s)];
+    }
+
+    pub fn habits(s: Species) Habits {
+        return switch (s) {
+            .skitter => .{ .prey = .initMany(&.{.phage}), .cannibal = true, .eats = .initMany(&.{ .biomass, .chitin }) },
+            .bulwark => .{ .rival = true, .eats = .initMany(&.{.biomass}) },
+            .volt_jelly => .{ .eats = .initMany(&.{.circuit}) },
+            .burrower => .{ .prey = .initMany(&.{ .skitter, .mosshorn }), .hunts = true, .eats = .initMany(&.{ .biomass, .chitin }) },
+            .emberback => .{ .eats = .initMany(&.{.volatiles}) },
+            .rimewing => .{ .prey = .initMany(&.{ .skitter, .mosshorn }), .eats = .initMany(&.{ .biomass, .crystal }) },
+            .stalker => .{ .prey = .initMany(&.{ .skitter, .mosshorn, .emberback, .burrower }), .rival = true, .hunts = true, .eats = .initMany(&.{.biomass}) },
+            .sentry => .{ .prey = std.EnumSet(Species).initMany(&.{ .sentry, .unoxcyte }).complement(), .guard = true, .hunts = true },
+            .mosshorn => .{ .eats = .initMany(&.{.biomass}) },
+            .eel => .{ .prey = .initMany(&.{ .skitter, .mosshorn }), .eats = .initMany(&.{ .biomass, .chitin }) },
+            .phage => .{ .prey = .initMany(&.{ .skitter, .burrower }), .eats = .initMany(&.{.biomass}) },
+            .unoxcyte => .{},
+        };
     }
 
     /// Fewest and most that live together.
     pub fn pack(s: Species) [2]i32 {
         return switch (s) {
             .skitter, .phage => .{ 2, 4 },
-            .bulwark, .stalker => .{ 1, 1 },
+            .bulwark, .stalker, .unoxcyte => .{ 1, 1 },
             .volt_jelly, .emberback, .rimewing => .{ 1, 3 },
             .burrower, .sentry, .eel => .{ 1, 2 },
             .mosshorn => .{ 3, 5 },
@@ -176,7 +196,24 @@ pub const Species = enum(u8) {
     }
 };
 
+/// What a species makes of other creatures, food and players it cannot see.
+pub const Habits = struct {
+    /// Attacked when hungry.
+    prey: std.EnumSet(Species) = .empty,
+    /// Fights any of its own kind that comes close.
+    rival: bool = false,
+    /// Turns on its own wounded when hungry.
+    cannibal: bool = false,
+    /// Attacks for duty rather than food, so it is never too full to.
+    guard: bool = false,
+    /// Goes looking for players it cannot see, and follows them through doors.
+    hunts: bool = false,
+    /// Makes peace when a player puts one of these down.
+    eats: std.EnumSet(Ingredient) = .empty,
+};
+
 pub const SpeciesInfo = extern struct {
+    /// Attacks players on sight.
     hostile: bool,
     flies: bool,
     drop: Ingredient,
@@ -203,6 +240,7 @@ const species = [count(Species)]SpeciesInfo{
     .{ .hostile = false, .flies = false, .drop = .biomass, .drop_max = 3, .hp = 50, .half_w = 10, .half_h = 8, .speed = 48, .damage = 12, .sight = 130, .resist = .{ 1, 1, 1, 1, 1.8, 1, 1.2 } }, // mosshorn
     .{ .hostile = true, .flies = true, .drop = .biomass, .drop_max = 2, .hp = 30, .half_w = 9, .half_h = 4, .speed = 150, .damage = 13, .sight = 170, .resist = .{ 1, 1, 0.7, 1.8, 0.5, 1.5, 1 } }, // eel
     .{ .hostile = false, .flies = true, .drop = .biomass, .drop_max = 2, .hp = 26, .half_w = 7, .half_h = 7, .speed = 88, .damage = 7, .sight = 170, .resist = .{ 1, 1.3, 1, 0.5, 1.9, 1, 1.5 } }, // phage
+    .{ .hostile = true, .flies = false, .drop = .biomass, .drop_max = 1, .hp = 1600, .half_w = 24, .half_h = 22, .speed = 58, .damage = 5, .sight = 400, .resist = .{ 0.8, 1.2, 1, 1, 1.3, 1, 1 } }, // unoxcyte
 };
 
 pub const Cost = struct { item: Ingredient, count: i32 };

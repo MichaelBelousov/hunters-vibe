@@ -68,7 +68,7 @@ public partial class DebugHud : Control
         var parts = new List<string>();
         if (c.Mat != Mat.Empty) parts.Add(c.Mat.ToString());
         if (c.Fluid != Fluid.None && c.Level > 0) parts.Add($"{c.Fluid} {c.Level}/8");
-        if (parts.Count == 0) parts.Add($"Open, {room.Theme}");
+        if (parts.Count == 0) parts.Add($"Open, {(room.Theme == Core.World.Theme.UnoxVein ? "Unox ship vein" : room.Theme)}");
         if (c.Fire > 0) parts.Add("on fire");
         string traits = string.Join(", ", Enum.GetValues<MatFlags>().Where(f => f != MatFlags.None && Mats.Has(c.Mat, f)));
         return (string.Join(", ", parts).ToUpperInvariant(), traits.ToUpperInvariant());
@@ -91,7 +91,7 @@ public partial class DebugHud : Control
     static Color Tint(PickupKind k) => k switch
     {
         PickupKind.Weapon => Ui.Ink, PickupKind.Ability => new Color(0.8f, 0.6f, 1), PickupKind.Module => new Color(0.5f, 0.85f, 1),
-        PickupKind.Medkit => new Color(1, 0.55f, 0.55f), _ => new Color(0.6f, 0.9f, 0.6f),
+        PickupKind.Medkit => new Color(1, 0.55f, 0.55f), PickupKind.Part => new Color(0.8f, 0.6f, 1), _ => new Color(0.6f, 0.9f, 0.6f),
     };
 
     public override void _Draw()

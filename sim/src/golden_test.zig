@@ -3,7 +3,7 @@
 const std = @import("std");
 const sim = @import("root.zig");
 
-const expected: u64 = 2812092174928053696;
+const expected: u64 = 2558904383092795378;
 
 const w = 64;
 const h = 36;
@@ -35,10 +35,10 @@ test "scripted movement matches the recorded hash" {
             }
         }
         const gates = [_]sim.Gate{
-            .{ .ability = .phase_dash, .x0 = 160, .y0 = 0, .x1 = 176, .y1 = 200 },
-            .{ .ability = .grav_boots, .x0 = 320, .y0 = 80, .x1 = 336, .y1 = 288 },
+            .{ .ability = .red_key, .x0 = 160, .y0 = 0, .x1 = 176, .y1 = 200 },
+            .{ .ability = .green_key, .x0 = 320, .y0 = 80, .x1 = 336, .y1 = 288 },
         };
-        const abilities = r.below(16);
+        const abilities = r.below(1 << 13) << 3 | r.below(8) | r.below(1 << 10) << 16;
         var s: sim.MoveState = .{ .pos = .init(256, 100) };
         var buttons: u16 = 0;
         for (0..1500) |i| {
@@ -58,7 +58,7 @@ test "hostile positions neither crash nor hang" {
     for ([_]f32{ nan, inf, -inf, 1e30, -1e30, 3e9 }) |v| {
         for (0..64) |buttons| {
             var s: sim.MoveState = .{ .pos = .init(v, v), .vel = .init(v, -v), .ground = true };
-            for (0..4) |_| sim.player.step(&s, .{ .buttons = @bitCast(@as(u16, @intCast(buttons))) }, g, &.{}, 0xff);
+            for (0..4) |_| sim.player.step(&s, .{ .buttons = @bitCast(@as(u16, @intCast(buttons))) }, g, &.{}, 0xffffffff);
         }
     }
 }

@@ -221,6 +221,13 @@ export fn bh_debug_win(h: *Host, slot: u32) void {
     m.bossDied(s.land);
 }
 
+/// Brings the unoxcyte of the player's world to a point in their room.
+export fn bh_debug_summon(h: *Host, slot: u32, at: *const Vec2) bool {
+    _, const s, const r, _ = h.ent(slot) orelse return false;
+    const p = &s.land.prowler;
+    return p.summon(s.land.rooms[p.room], r, s.room.?, at.*);
+}
+
 /// Removes every creature from the player's room.
 export fn bh_debug_clear(h: *Host, slot: u32) void {
     _, _, const r, _ = h.ent(slot) orelse return;

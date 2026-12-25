@@ -4,7 +4,7 @@ using Bounty.Core.World;
 namespace Bounty.Core.Net;
 
 /// Matches Notice.Kind_ in sim/src/entity.zig.
-public enum NoticeKind : byte { NoRoom, TookAbility, TookIdleGear, Took, TookToPack, NoOtherLayout, NearlyBroken, Broke, BossAwake, BossOpen, BossEnraged, Gained }
+public enum NoticeKind : byte { NoRoom, TookAbility, TookIdleGear, Took, TookToPack, NoOtherLayout, NearlyBroken, Broke, BossAwake, BossOpen, BossEnraged, Gained, LockedIn, Unlocked }
 
 /// Words for what the server only sends as numbers.
 static class Notices
@@ -17,7 +17,7 @@ static class Notices
         return kind switch
         {
             NoticeKind.NoRoom => "NO ROOM IN YOUR PACK",
-            NoticeKind.TookAbility => $"{name}: {AbilityInfo.Hint((Ability)sub)}",
+            NoticeKind.TookAbility => $"{name}{mark}: {AbilityInfo.Hint((Ability)sub)}",
             NoticeKind.TookIdleGear => $"{name}: IN YOUR PACK. WEAR IT TO USE IT",
             NoticeKind.Took => name + mark,
             NoticeKind.TookToPack => $"{name}{mark}: IN YOUR PACK. ALL LOADOUTS ARE FULL",
@@ -27,6 +27,8 @@ static class Notices
             NoticeKind.BossAwake => "THE LEDGER IS AWAKE",
             NoticeKind.BossOpen => "SHUTTER DOWN: HIT THE CORE",
             NoticeKind.BossEnraged => "LEDGER: OVERDRAWN",
+            NoticeKind.LockedIn => $"LOCKDOWN: DESTROY {level} SECURITY TERMINALS",
+            NoticeKind.Unlocked => "LOCKDOWN OVER",
             _ => "",
         };
     }
@@ -34,6 +36,7 @@ static class Notices
     public static string Killer(bool someone, EntKind kind, int sub, string name) => !someone ? "THE PLANET" : kind switch
     {
         EntKind.Player => name.Length > 0 ? name : "A HUNTER",
+        EntKind.Creature when (Species)sub == Species.Unoxcyte => "THE UNOXCYTE",
         EntKind.Creature => "A " + SpeciesInfo.Of((Species)sub).Name,
         EntKind.Boss => "THE LEDGER",
         _ => "THE PLANET",

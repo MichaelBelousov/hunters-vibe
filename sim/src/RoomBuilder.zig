@@ -16,6 +16,7 @@ const Room = @import("Room.zig");
 const Rng = @import("Rng.zig");
 const Bag = @import("Bag.zig");
 const Gate = @import("body.zig").Gate;
+const Ability = @import("body.zig").Ability;
 const Vec2 = @import("Vec2.zig").Vec2;
 const Mat = grid.Mat;
 const Fluid = grid.Fluid;
@@ -65,6 +66,8 @@ f: Field,
 whole: Field,
 hazard: f32,
 hub: Vec2,
+/// Whether predators here have not eaten.
+hungry: bool,
 path: std.StaticBitSet(max_tiles),
 hits: std.StaticBitSet(max_tiles),
 /// One for solid and zero for open, before and after a round of smoothing.
@@ -73,7 +76,8 @@ ladders: List(Ladder, 64),
 landings: List(Spot, 16),
 hills: List(Hill, 16),
 spawns: List(Room.Spawn, 192),
-gates: List(Gate, 2 * World.max_exits),
+gates: List(Gate, 3 * World.max_exits),
+locks: List(Vec2, Room.max_locks),
 ground: List(Spot, max_tiles),
 air: List(Spot, max_tiles),
 water: List(Spot, max_tiles),
@@ -102,7 +106,9 @@ pub fn options(b: *const RoomBuilder) Room.Options {
         .cells = b.f.cells,
         .gates = b.gates.slice(),
         .spawns = b.spawns.slice(),
+        .locks = b.locks.slice(),
         .ring = b.node.ring,
+        .hungry = b.hungry,
         .seed = Rng.hash(b.world.seed, b.node.id, 77, 0),
     };
 }
@@ -110,6 +116,7 @@ pub fn options(b: *const RoomBuilder) Room.Options {
 pub fn build(b: *RoomBuilder, world: *const World, node: *const Node) void {
     b.world = world;
     b.node = node;
+    b.hungry = false;
     for (0..attempts) |i| {
         b.start(i);
         b.run();
@@ -139,6 +146,7 @@ fn start(b: *RoomBuilder, attempt: usize) void {
     b.hills.len = 0;
     b.spawns.len = 0;
     b.gates.len = 0;
+    b.locks.len = 0;
 }
 
 /// Where the feet of something standing on a tile go.
@@ -192,13 +200,13 @@ fn built(b: *const RoomBuilder) bool {
 }
 
 fn alive(b: *const RoomBuilder) bool {
-    return b.node.theme == .living;
+    return b.node.theme == .unox_vein;
 }
 
 /// Biomes whose shelves are reached over hills instead of by ladder.
 fn hilly(b: *const RoomBuilder) bool {
     return switch (b.node.theme) {
-        .cavern, .fungal, .ice, .living => true,
+        .cavern, .fungal, .ice, .unox_vein => true,
         else => false,
     };
 }
@@ -541,19 +549,20 @@ fn mound(b: *RoomBuilder, ox: i32, oy: i32, x0: i32, x1: i32, floor: *Storey) vo
     }
 }
 
-/// Hanging walls that split decks into rooms, some of them glazed. Doorways stay open below.
+/// Hanging walls that split decks into rooms, some of them glazed. Doorways of different heights stay open below.
 fn partitions(b: *RoomBuilder, ox: i32, oy: i32, l: *Levels) void {
     for (0..4) |_| {
         const level = l.at(b.rng.below(@intCast(l.len + 1)));
         const x = b.rng.between(6, cell_w - 8);
         const row = level[@intCast(x)];
         if (row < 0 or @abs(x - hub_x) < 6 or b.nearLadder(ox + x)) continue;
-        var top = oy + row - 5;
+        const lintel = oy + row - b.rng.between(4, 8);
+        var top = lintel;
         for (0..14) |_| {
             if (b.f.solid(ox + x, top - 1) or b.f.solid(ox + x + 1, top - 1)) break;
             top -= 1;
         }
-        b.fill(ox + x, top, ox + x + 1, oy + row - 5, if (b.rng.chance(0.4)) .glass else .hull);
+        b.fill(ox + x, top, ox + x + 1, lintel, if (b.rng.chance(0.4)) .glass else .hull);
     }
 }
 
@@ -593,12 +602,13 @@ fn stampLadders(b: *RoomBuilder) void {
 
 fn corridor(b: *RoomBuilder, ox: i32, oy: i32, x0: i32, x1: i32, floor: *Storey, low: bool, flat: bool) void {
     const amp = if (flat or b.built()) 0 else if (low) b.rng.between(0, 4) else b.rng.between(-5, 6);
+    var ceiling: Noise = .init(b.rng.next());
     var x = x0;
     while (x <= x1) : (x += 1) {
         const t = math.float(x - x0) / math.float(x1 - x0);
         const swell = math.sin(@min(1, @max(0, (t - 0.2) / 0.55)) * std.math.pi);
         const row = floor_row + math.round(math.float(amp) * swell);
-        const extra = if (b.built() or x < 3 or x > cell_w - 4) 0 else if (b.alive()) 2 + math.round(1.5 * math.sin(math.float(x) * 0.45)) else 1;
+        const extra = if (b.built() or x < 3 or x > cell_w - 4) 0 else math.int(ceiling.at(math.float(x) / 6, 0) * 7) - 1;
         const head = door_h + extra;
         floor[@intCast(x)] = row;
         b.fill(ox + x, oy + row - head, ox + x, oy + row - 1, .empty);
@@ -609,6 +619,17 @@ fn corridor(b: *RoomBuilder, ox: i32, oy: i32, x0: i32, x1: i32, floor: *Storey,
         var y = row - head;
         while (y <= row) : (y += 1) b.keepClear(ox + x, oy + y);
     }
+    if (!flat and !b.built() and !b.alive() and b.node.kind == .normal and b.rng.chance(pinch_chance)) b.pinch(ox, oy, x0, x1, floor);
+}
+
+/// How many corridors have a spot that only something as small as a player gets through.
+const pinch_chance = 0.15;
+
+fn pinch(b: *RoomBuilder, ox: i32, oy: i32, x0: i32, x1: i32, floor: *const Storey) void {
+    const from = b.rng.between(@max(x0, 12), @min(x1, cell_w - 12) - 11);
+    const to = from + b.rng.between(3, 6);
+    const lowest = std.mem.min(i32, floor[@intCast(from)..@intCast(to + 1)]) - 4;
+    b.fill(ox + from, oy + lowest - 4, ox + to, oy + lowest, .rock);
 }
 
 fn chamber(b: *RoomBuilder) void {
@@ -696,24 +717,60 @@ fn wing(b: *RoomBuilder, left: bool, x0: i32, x1: i32, y0: i32, y1: i32, m: Mat)
     if (left) b.fill(x0, y0, x1, y1, m) else b.fill(b.f.w - 1 - x1, y0, b.f.w - 1 - x0, y1, m);
 }
 
-fn placeGates(b: *RoomBuilder) void {
+/// What it takes to go through a door, as a barrier across it.
+fn barrier(b: *const RoomBuilder, e: Exit, ability: Ability) Gate {
     const t = grid.tile;
+    const door = doorTile(b.node, e);
+    const wall = e.side.isWall();
+    const x0 = if (e.side == .left) 0 else if (wall) (door.x + 1) * t else (door.x - 1) * t;
+    const y0 = if (e.side == .up) 0 else if (wall) (door.y - door_h + 1) * t else (door.y - 1) * t;
+    const w: i32 = if (wall) 2 * t else (shaft_r - shaft_l + 1) * t;
+    const h: i32 = if (wall) door_h * t else 2 * t;
+    return .{ .ability = ability, .x0 = math.float(x0), .y0 = math.float(y0), .x1 = math.float(x0 + w), .y1 = math.float(y0 + h) };
+}
+
+fn placeGates(b: *RoomBuilder) void {
     for (b.node.exits()) |e| {
         if (e.gate == .none) continue;
-        const door = doorTile(b.node, e);
-        if (!e.side.isWall()) {
-            const left = (door.x - 1) * t;
-            const top = if (e.side == .up) 0 else (door.y - 1) * t;
-            b.gates.add(.{ .ability = e.gate, .x0 = math.float(left), .y0 = math.float(top), .x1 = math.float(left + (shaft_r - shaft_l + 1) * t), .y1 = math.float(top + 2 * t) });
-            continue;
-        }
-        const x0 = if (e.side == .left) 0 else (door.x + 1) * t;
-        var gate: Gate = .{ .ability = e.gate, .x0 = math.float(x0), .y0 = math.float((door.y - door_h + 1) * t), .x1 = math.float(x0 + 2 * t), .y1 = math.float((door.y + 1) * t) };
-        b.gates.add(gate);
-        if (b.node.kind != .core and e.cell.step(e.side).ring() != World.ring_count) continue;
-        gate.ability = .core_power;
-        b.gates.add(gate);
+        b.gates.add(b.barrier(e, e.gate));
+        if (!e.side.isWall() or (b.node.kind != .core and e.cell.step(e.side).ring() != World.ring_count)) continue;
+        b.gates.add(b.barrier(e, .core_power));
     }
+}
+
+const lockdown_chance = 0.35;
+/// Tiles between any two security terminals.
+const lock_spacing = 14;
+
+/// Sets a trap for whoever goes in: terminals near opposite corners that hold every door shut.
+fn rigLockdown(b: *RoomBuilder) void {
+    for (b.node.exits()) |e| {
+        if (e.secret) return;
+    }
+    const flip = b.rng.chance(0.5);
+    const wanted: usize = @intCast(b.rng.between(2, Room.max_locks + 1));
+    const corners = [4][2]bool{ .{ false, false }, .{ true, true }, .{ true, false }, .{ false, true } };
+    var taken: List(Spot, Room.max_locks) = .{};
+    for (corners) |c| {
+        if (taken.len == wanted) break;
+        const corner: Spot = .{ .x = if (c[0] != flip) b.f.w else 0, .y = if (c[1]) b.f.h else 0 };
+        var best: ?Spot = null;
+        for (b.ground.slice()) |s| {
+            const crowded = for (taken.slice()) |o| {
+                if (tilesApart(s, o) < lock_spacing) break true;
+            } else false;
+            if (!crowded and (best == null or tilesApart(s, corner) < tilesApart(best.?, corner))) best = s;
+        }
+        taken.add(best orelse continue);
+    }
+    if (taken.len < 2) return;
+    // Between the two columns that are known to be free there.
+    for (taken.slice()) |s| b.locks.add(tilePos(s.x, s.y).add(.init(grid.tile / 2, 0)));
+    for (b.node.exits()) |e| b.gates.add(b.barrier(e, .clearance));
+}
+
+fn tilesApart(a: Spot, b: Spot) i32 {
+    return @intCast(@abs(a.x - b.x) + @abs(a.y - b.y));
 }
 
 fn decorate(b: *RoomBuilder) void {
@@ -746,7 +803,7 @@ fn decorate(b: *RoomBuilder) void {
             b.pits(2 * area, .lava);
             b.pour(.lava, 120 * area);
         },
-        .living => {
+        .unox_vein => {
             b.pits(area, .water);
             b.pour(.water, 50 * area);
             for (b.f.cells) |*c| {
@@ -898,6 +955,14 @@ fn putWeapon(b: *RoomBuilder, t: defs.WeaponType, x: i32, y: i32) void {
     b.put(.weapon, @backingInt(t), x, y);
 }
 
+fn putPrize(b: *RoomBuilder, x: i32, y: i32) void {
+    if (b.node.prize != .none) b.put(.ability, @backingInt(b.node.prize), x, y);
+}
+
+fn putPart(b: *RoomBuilder, x: i32, y: i32) void {
+    if (b.node.part) |i| b.put(.part, b.node.ring * Bag.parts_per_key + i, x, y);
+}
+
 fn putModule(b: *RoomBuilder, x: i32, y: i32) void {
     b.put(.module, @intCast(b.rng.below(defs.count(defs.Module))), x, y);
 }
@@ -921,7 +986,7 @@ fn populate(b: *RoomBuilder) void {
             b.put(.crate, 0, portal_mid + 42, foot);
         },
         .vault => {
-            b.put(.ability, @backingInt(b.node.reward), 14, 19);
+            b.putPrize(14, 19);
             b.putWeapon(defs.loot.roll(&b.rng, ring), 49, 19);
             b.putLamps(&.{ 14, 32, 49 });
             b.putBeast(switch (ring) {
@@ -931,14 +996,15 @@ fn populate(b: *RoomBuilder) void {
             }, 20, low, true);
         },
         .security => {
-            b.put(.ability, @backingInt(b.node.reward), 49, 19);
-            b.put(.crate, 0, 14, 19);
+            b.putPart(49, 19);
+            b.putWeapon(.radar, 14, 19);
+            b.put(.crate, 0, 30, low);
             b.put(.terminal, 0, 21, low);
             b.putLamps(&.{ 14, 49 });
             for (0..2 + @as(usize, ring)) |i| b.putBeast(.sentry, 40 + 5 * @as(i32, @intCast(i)), low, false);
         },
         .cache => {
-            b.putWeapon(defs.loot.roll(&b.rng, 2), 14, 19);
+            if (b.node.armed) b.putWeapon(defs.loot.roll(&b.rng, 2), 14, 19) else b.putPrize(14, 19);
             b.putModule(49, 19);
             b.putModule(24, low);
             b.putLamps(&.{32});
@@ -965,9 +1031,24 @@ fn wildlife(b: *const RoomBuilder) [4]Odds {
         .flooded => .{ .{ .s = .volt_jelly, .weight = 4 }, .{ .s = .skitter, .weight = 2 }, .{ .s = .bulwark, .weight = 2 }, nobody },
         .ice => .{ .{ .s = .rimewing, .weight = 4 }, .{ .s = .bulwark, .weight = 1.5 }, .{ .s = .stalker, .weight = 1.5 }, .{ .s = .mosshorn, .weight = 1 } },
         .magma => .{ .{ .s = .emberback, .weight = 4 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .stalker, .weight = 2 }, nobody },
-        .living => .{ .{ .s = .phage, .weight = 5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .skitter, .weight = 1.5 }, nobody },
+        .unox_vein => .{ .{ .s = .phage, .weight = 5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .skitter, .weight = 1.5 }, nobody },
         .base => .{ .{ .s = .sentry, .weight = 5 }, .{ .s = .skitter, .weight = 1 }, .{ .s = .stalker, .weight = 0.4 + math.float(b.node.ring) }, nobody },
     };
+}
+
+/// How many rooms are home to creatures that attack each other. In half of them they are hungry enough to.
+const feud_chance = 0.12;
+const species_tries = 20;
+
+/// Whether a species can move in without a fight, even with its own kind.
+fn getAlong(here: std.EnumSet(defs.Species), s: defs.Species) bool {
+    const h = s.habits();
+    if (h.rival and here.contains(s)) return false;
+    var it = here.iterator();
+    while (it.next()) |o| {
+        if (h.prey.contains(o) or o.habits().prey.contains(s)) return false;
+    }
+    return true;
 }
 
 const nobody: Odds = .{ .s = .skitter, .weight = 0 };
@@ -993,15 +1074,25 @@ fn populateNormal(b: *RoomBuilder) void {
     const ground = b.ground.slice();
     const air = if (b.air.len > 0) b.air.slice() else ground;
 
+    const feud = b.rng.chance(feud_chance);
+    b.hungry = feud and b.rng.chance(0.5);
+    const eels = b.water.len > 40 and (feud or b.rng.chance(0.6));
+    var here: std.EnumSet(defs.Species) = .empty;
+    if (eels) here.insert(.eel);
+
     const table = b.wildlife();
     const groups = area + 1 + b.rng.between(0, 2);
     for (0..@intCast(groups)) |_| {
-        const s = b.pickSpecies(table);
+        const s = for (0..species_tries) |_| {
+            const s = b.pickSpecies(table);
+            if (feud or getAlong(here, s)) break s;
+        } else continue;
+        here.insert(s);
         const spot = b.rng.pick(Spot, if (s.info().flies) air else ground);
         const pack = s.pack();
         for (0..@intCast(b.rng.between(pack[0], pack[1] + 1))) |_| b.putBeast(s, spot.x, spot.y, b.rng.chance(0.04 * math.float(ring)));
     }
-    if (b.water.len > 40) for (0..@intCast(area + 1)) |_| {
+    if (eels) for (0..@intCast(area + 1)) |_| {
         const spot = b.rng.pick(Spot, b.water.slice());
         b.putBeast(.eel, spot.x, spot.y, false);
     };
@@ -1010,7 +1101,7 @@ fn populateNormal(b: *RoomBuilder) void {
         .ice => .frost_lily,
         .magma => .fire_bulb,
         .base => .shard_bloom,
-        .living => .bladder,
+        .unox_vein => .bladder,
         else => .glow_cap,
     };
     for (0..@intCast(@as(i32, if (b.built()) 2 else 7) * area)) |_| {
@@ -1030,7 +1121,12 @@ fn populateNormal(b: *RoomBuilder) void {
         }
         b.put(.lamp, 0, p.x, p.y);
     }
-    if (b.rng.chance(0.3)) {
+    if (b.node.prize != .none or b.node.part != null) {
+        const p = b.rng.pick(Spot, ground);
+        b.putPrize(p.x, p.y);
+        b.putPart(p.x, p.y);
+    }
+    if (b.node.armed) {
         const p = b.rng.pick(Spot, ground);
         b.putWeapon(defs.loot.roll(&b.rng, ring), p.x, p.y);
     }
@@ -1042,6 +1138,7 @@ fn populateNormal(b: *RoomBuilder) void {
         const p = b.rng.pick(Spot, ground);
         b.put(.terminal, 0, p.x, p.y);
     }
+    if (b.built() and b.rng.chance(lockdown_chance)) b.rigLockdown();
 }
 
 /// Lists the reachable places away from doors where something could stand, hover or swim.

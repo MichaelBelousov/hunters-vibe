@@ -3,6 +3,7 @@ const std = @import("std");
 const grid = @import("grid.zig");
 const math = @import("math.zig");
 const defs = @import("defs.zig");
+const creatures = @import("creatures.zig");
 const body = @import("body.zig");
 const entity = @import("entity.zig");
 const gadgets = @import("gadgets.zig");
@@ -58,7 +59,7 @@ pub fn shootable(e: *const Ent, owner: Ref) bool {
         if (owner.kind == .boss) return e.kind == .player;
     }
     return switch (e.kind) {
-        .player, .creature, .flora, .crate, .boss, .bank => true,
+        .player, .creature, .flora, .crate, .boss, .bank, .lock => true,
         else => false,
     };
 }
@@ -311,9 +312,9 @@ fn home(r: *Room, e: *Ent) void {
             if (o.uid == s.owner.uid or o.dead or (seeker and o.kind != .player)) continue;
             switch (o.data) {
                 .player => {},
-                .creature => |c| if (c.hidden or (!o.species().?.info().hostile and c.provoked <= 0 and o.burn <= 0)) continue,
+                .creature => |c| if (c.hidden or (!creatures.isAngry(o) and o.burn <= 0)) continue,
                 .boss => |b| if (!b.open) continue,
-                else => if (o.kind != .bank) continue,
+                else => if (o.kind != .bank and o.kind != .lock) continue,
             }
             const d = o.pos.dist(e.pos) * @as(f32, if (o.burn > 0) 0.25 else 1);
             if (d >= best or !sees(r, e.pos, o.pos)) continue;
@@ -583,6 +584,7 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
     const w = &g.w;
     const kind = w.type.kind();
     const big = w.big();
+    if (kind == .radar) return;
     const release = !held and w.held;
     w.held = held;
     if (kind == .sniper and big and alt) {
@@ -883,7 +885,7 @@ fn slash(r: *Room, e: *Ent, aim: Vec2, reach: f32, arc: f32, damage: f32, t: def
         if (!shootable(o, me) or !sees(r, e.pos, o.pos)) continue;
         _ = r.hurt(o, damage, t, me, aim.scale(knock));
         r.emit(.blood, o.pos, aim, 0);
-        if (t == .shock and o.kind == .creature) o.stun = @max(o.stun, 0.18);
+        if (t == .shock and o.kind == .creature and !o.is(.unoxcyte)) o.stun = @max(o.stun, 0.18);
     }
     var at: f32 = 8;
     while (at <= reach) : (at += 8) {

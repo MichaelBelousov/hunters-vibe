@@ -196,6 +196,7 @@ public partial class Sounds : Node2D
             case FxKind.Deflect: At("deflect", a); break;
             case FxKind.Heal: At("heal", a); break;
             case FxKind.Combo: At("combo", a); break;
+            case FxKind.Thrust: At("launch", a, 1.4f, 2); break;
         }
     }
 
@@ -209,7 +210,7 @@ public partial class Sounds : Node2D
     static string Voice(Species s) => s switch
     {
         Species.Sentry => "machine",
-        Species.Bulwark or Species.Emberback or Species.Mosshorn or Species.Stalker => "large",
+        Species.Bulwark or Species.Emberback or Species.Mosshorn or Species.Stalker or Species.Unoxcyte => "large",
         Species.VoltJelly or Species.Rimewing or Species.Eel => "flyer",
         _ => "small",
     };
@@ -253,6 +254,16 @@ public partial class Sounds : Node2D
                 else if (!known && settled) Launched((ShotKind)g.Sub, pos);
             }
             else if (g.Kind == EntKind.Creature && known && g.Anim != b.Anim && (AiState)g.Anim == AiState.Windup) At("alert_" + Voice((Species)g.Sub), pos);
+            else if (g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte)
+            {
+                b.Walked += pos.DistanceTo(b.Pos);
+                if (b.Walked > Stride)
+                {
+                    b.Walked = 0;
+                    At("splash", pos, 0.5f, -2);
+                }
+                if (known && g.Has(EntFlags.Act) && _time % 0.5f < dt) At("hit_body", pos, 0.6f);
+            }
             b.Pos = pos;
             b.Anim = g.Anim;
         }
@@ -282,6 +293,7 @@ public partial class Sounds : Node2D
         Vector2 by = pos - b.Pos;
         bool ground = self ? _c.Move.Ground : g.Has(EntFlags.Ground), climb = self ? _c.Move.Climb : g.Anim == 5, dash = self ? _c.Move.Dashing : g.Anim == 3;
         float fall = self ? _c.Move.Vel.Y : by.Y / MathF.Max(dt, 0.001f);
+        if (self ? _c.Move.Jet : g.Has(EntFlags.Jet)) Sustain("fire_loop", pos);
         if (dash && !b.Dashing) At("dash", pos);
         else if (!dash && !climb && fall < -140 && b.Rise > -60 && (self || b.Airtime == 0)) At("jump", pos);
         if (ground && b.Airtime > 0.15f && b.Fall > 120) At("land", pos, 1, Math.Clamp((b.Fall - 250) / 25, -5, 3));
@@ -311,6 +323,8 @@ public partial class Sounds : Node2D
                 case NoticeKind.Broke: Own("break_metal"); break;
                 case NoticeKind.BossAwake or NoticeKind.BossEnraged: Own("boss"); break;
                 case NoticeKind.BossOpen: Own("pulse"); break;
+                case NoticeKind.LockedIn: Own("boss"); break;
+                case NoticeKind.Unlocked: Own("power"); break;
             }
         _c.Noticed.Clear();
 

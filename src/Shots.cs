@@ -62,7 +62,8 @@ public partial class Shots : Node
         for (int i = 0; i < 5; i++) pics.Add(SpriteBank.Pickup(PickupKind.Ingredient, i));
         pics.Add(SpriteBank.Pickup(PickupKind.Module, 1));
         pics.Add(SpriteBank.Pickup(PickupKind.Medkit, 0));
-        for (int i = 1; i < 4; i++) pics.Add(SpriteBank.Pickup(PickupKind.Ability, i));
+        for (int i = 1; i <= (int)Ability.WhiteKey; i++) pics.Add(SpriteBank.Pickup(PickupKind.Ability, i));
+        for (int i = 0; i < ItemInfo.Parts; i++) pics.Add(SpriteBank.Pickup(PickupKind.Part, i));
         for (int i = 0; i < 16; i++) pics.Add(SpriteBank.Shot((ShotKind)i));
         var img = Image.CreateEmpty(640, 420, false, Image.Format.Rgba8);
         img.Fill(new Color(0.2f, 0.21f, 0.27f));
@@ -130,7 +131,7 @@ public partial class Shots : Node
     {
         int core = Game.Rooms(Me).ToList().FindIndex(r => r.Kind == RoomKind.Core);
         if (!await Enter(Game.Exits(Me, core)[0].Neighbor)) return;
-        Give(PickupKind.Ability, (int)Ability.ThermalShell);
+        Give(PickupKind.Ability, (int)Ability.WhiteKey);
         WarpTo(Game.Exits(Me, S.Room).First(e => e.Neighbor == core), 24, -2);
         await Frames(30);
         await Save("core_door_" + name);
@@ -171,6 +172,114 @@ public partial class Shots : Node
         }
     }
 
+    async Task Abilities()
+    {
+        await GoTo(n => n.Kind == RoomKind.Portal);
+        Game.EmptyBag(Me);
+        Give(PickupKind.Ability, (int)Ability.PhaseDash);
+        Give(PickupKind.Ability, (int)Ability.RocketJump, 2);
+        Give(PickupKind.Ability, (int)Ability.PowerJump, 3);
+        Give(PickupKind.Ability, (int)Ability.Jetpack, 2);
+        Give(PickupKind.Part, 0);
+        Give(PickupKind.Part, 1);
+        Give(PickupKind.Ability, (int)Ability.GreenKey);
+        Warp(new V2(1300, 480));
+        await Frames(60);
+        Key("jump", true);
+        await Frames(8);
+        await Save("power_jump");
+        for (int i = 0; i < 3; i++)
+        {
+            Key("jump", false);
+            await Frames(6);
+            Key("jump", true);
+            await Frames(i == 2 ? 22 : 6);
+            if (i != 1) await Save(i == 0 ? "rocket_jump" : "jetpack");
+        }
+        Key("jump", false);
+        await Frames(60);
+        Key("inventory", true);
+        await Frames(10);
+        await Save("abilities");
+        Key("inventory", true);
+        await Frames(10);
+    }
+
+    async Task Feeding()
+    {
+        for (int id = 0; id < Game.Rooms(Me).Count(); id++)
+        {
+            if (Game.Rooms(Me).ElementAt(id).Kind != RoomKind.Normal || !await Enter(id)) continue;
+            // Something on foot, and not in a corner behind the HUD.
+            if (Game.Find(Me, EntKind.Creature) is not { } beast || (Species)beast.Sub is not (Species.Skitter or Species.Mosshorn)) continue;
+            TileGrid tiles = _client.Game.Room!.Grid;
+            if (beast.Pos.Y < 150 || beast.Pos.X < 100 || beast.Pos.X > tiles.W * 8 - 150) continue;
+            Game.EmptyBag(Me);
+            Give(PickupKind.Ingredient, (int)Ingredient.Biomass, 3);
+            Warp(beast.Pos - new V2(20, 4));
+            await Frames(20);
+            if (_client.Game.Bag.Items.Count == 0) continue;
+            _client.Game.Discard(_client.Game.Bag.Items[0].Id);
+            await Frames(150);
+            if (!_client.Game.Room!.Ghosts.Values.Any(g => g.Has(EntFlags.Fed))) continue;
+            await Save("feeding");
+            return;
+        }
+    }
+
+    async Task Hunt()
+    {
+        Arm(WeaponType.Shotgun);
+        for (int id = 0; id < Game.Rooms(Me).Count(); id++)
+        {
+            var info = Game.Rooms(Me).ElementAt(id);
+            if (info.Kind != RoomKind.Normal || info.Theme != Theme.UnoxVein || !await Enter(id)) continue;
+            Game.ClearCreatures(Me);
+            if (!Game.Summon(Me, _client.Game.Move.Pos - new V2(130, 0))) continue;
+            Game.SetBody(Me, 100, 0);
+            Aim(120, 130);
+            await Frames(75);
+            await Save("unoxcyte");
+            for (int i = 0; i < 900 && !Blob(g => (AiState)g.Anim == AiState.Attack); i++) await Frames(1);
+            await Frames(8);
+            await Save("unoxcyte_pull");
+            for (int i = 0; i < 900 && !_client.Game.Move.Held; i++) await Frames(1);
+            Game.SetBody(Me, 60, 0);
+            await Frames(40);
+            await Save("unoxcyte_grip");
+            Game.SetBody(Me, 100, 1000);
+            Arm(WeaponType.Sidearm, WeaponType.Radar);
+            await Frames(40);
+            await Save("radar");
+            break;
+        }
+        Arm(WeaponType.Sidearm, WeaponType.Radar);
+        for (int id = 0; id < Game.Rooms(Me).Count(); id++)
+        {
+            var info = Game.Rooms(Me).ElementAt(id);
+            if (info.Kind != RoomKind.Normal || info.Theme != Theme.Base || !await Enter(id)) continue;
+            if (!_client.Game.Room!.Gates.Any(g => g.Ability == Ability.Clearance)) continue;
+            Game.ClearCreatures(Me);
+            TileGrid grid = _client.Game.Room.Grid;
+            for (int x = 10; x < grid.W - 10 && Game.Find(Me, EntKind.Lock) == null; x += 6)
+            {
+                Warp(new V2(x * 8, 25 * 8));
+                await Frames(12);
+            }
+            if (Game.Find(Me, EntKind.Lock) is not { } first) continue;
+            Warp(first.Pos + new V2(first.Pos.X < grid.W * 4 ? 40 : -40, 0));
+            await Frames(16);
+            await Save("lockdown");
+            Gate door = _client.Game.Room.Gates.Where(g => g.Ability == Ability.Clearance).MaxBy(g => g.Y1 - g.Y0);
+            Warp(new V2(door.X0 < 100 ? door.X1 + 20 : door.X0 - 20, door.Y1 - 12));
+            await Frames(40);
+            await Save("lockdown_door");
+            break;
+        }
+    }
+
+    bool Blob(Func<Ghost, bool> when) => _client.Game.Room!.Ghosts.Values.Any(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte && when(g));
+
     async Task Scenes()
     {
         _server = new ServerNode();
@@ -182,6 +291,11 @@ public partial class Shots : Node
         Aim(330, 130);
         await Frames(30);
         await Save("portal");
+        await Hunt();
+        if (OS.GetCmdlineUserArgs().Contains("--hunt")) return;
+        await Feeding();
+        await Abilities();
+        if (OS.GetCmdlineUserArgs().Contains("--feeding")) return;
         await CoreDoor("off");
         if (await GoTo(n => n.Kind == RoomKind.Generator))
         {
@@ -249,7 +363,7 @@ public partial class Shots : Node
             await Save("locked");
         }
 
-        foreach (Theme t in OS.GetCmdlineUserArgs().Contains("--living") ? new[] { Theme.Living } : Enum.GetValues<Theme>())
+        foreach (Theme t in OS.GetCmdlineUserArgs().Contains("--vein") ? new[] { Theme.UnoxVein } : Enum.GetValues<Theme>())
         {
             if (!await GoTo(n => n.Kind == RoomKind.Normal && n.Theme == t)) continue;
             Arm(WeaponType.MachineGun);
@@ -267,7 +381,7 @@ public partial class Shots : Node
                 await Frames(20);
                 await Save($"climb_{t}");
             }
-            if (t != Theme.Living) continue;
+            if (t != Theme.UnoxVein) continue;
             await Frames(24);
             await Save("living_later");
             Arm(WeaponType.MachineGun);
@@ -279,7 +393,7 @@ public partial class Shots : Node
             Key("fire_right", false);
             Key("fire_left", false);
         }
-        if (OS.GetCmdlineUserArgs().Contains("--living")) return;
+        if (OS.GetCmdlineUserArgs().Contains("--vein")) return;
         Key("map", true);
         Key("map", false);
         await Frames(10);
@@ -327,7 +441,7 @@ public partial class Shots : Node
         Give(PickupKind.Weapon, (int)WeaponType.Sniper, condition: 0.12f);
         for (int i = 0; i < 5; i++) Give(PickupKind.Ingredient, i, 3 + i * 3);
         for (int i = 0; i < (int)Module.Count; i++) Give(PickupKind.Module, i);
-        for (int i = 1; i <= 6; i++) Give(PickupKind.Ability, i);
+        for (int i = 1; i <= (int)Ability.WhiteKey; i++) Give(PickupKind.Ability, i, i < (int)Ability.ThermalShell ? i % 3 + 1 : 1);
         Give(PickupKind.Medkit, 0, 2);
         Give(PickupKind.Weapon, (int)WeaponType.Shotgun, 1, 3, 0.45f);
         Key("inventory", true);

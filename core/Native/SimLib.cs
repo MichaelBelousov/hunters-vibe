@@ -46,6 +46,11 @@ static unsafe class SimLib
     [DllImport(Lib)] static extern uint bh_mat_flags(byte mat);
     [DllImport(Lib)] static extern void bh_player_step(MoveState* s, InputFrame* input, GridView g, Gate* gates, uint gateCount, uint abilities);
 
+    [DllImport(Lib)] static extern uint bh_ability_level(uint abilities, byte ability);
+    [DllImport(Lib)] static extern float bh_jet_time(uint abilities);
+    public static uint AbilityLevel(uint abilities, Ability a) => bh_ability_level(abilities, (byte)a);
+    public static float JetTime(uint abilities) => bh_jet_time(abilities);
+
     internal readonly record struct WeaponRow(byte Hands, DamageType Type, WeaponType Base, float Damage, float Cooldown, int Mag, float Reload, float Life);
 
     internal struct SpeciesRow
@@ -175,6 +180,18 @@ static unsafe class SimLib
         if (bag.Items.Count == 0) return false;
         Carried[] items = Pack(bag);
         fixed (Carried* first = items) return bh_bag_can_craft(first, (uint)items.Length, (byte)bag.Layout, (uint)recipe);
+    }
+
+    [DllImport(Lib)] static extern byte bh_key_of_part(byte sub);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] static extern bool bh_wants(Carried* items, uint count, byte layout, byte kind, byte sub);
+
+    public static byte KeyOfPart(int sub) => bh_key_of_part((byte)sub);
+
+    public static bool Wants(Inventory bag, PickupKind kind, int sub)
+    {
+        if (bag.Items.Count == 0) return true;
+        Carried[] items = Pack(bag);
+        fixed (Carried* first = items) return bh_wants(first, (uint)items.Length, (byte)bag.Layout, (byte)kind, (byte)sub);
     }
 
     public static float UseDistance(EntKind kind, byte sub, Vector2 pos, Vector2 at) => bh_use_distance((byte)kind, sub, &pos, &at);

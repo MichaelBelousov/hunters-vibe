@@ -7,6 +7,7 @@ const body = @import("body.zig");
 const combat = @import("combat.zig");
 const entity = @import("entity.zig");
 const player = @import("player.zig");
+const unoxcyte = @import("unoxcyte.zig");
 const Room = @import("Room.zig");
 const Vec2 = @import("Vec2.zig").Vec2;
 const Ent = entity.Ent;
@@ -15,8 +16,19 @@ const Sight = entity.Sight;
 const Info = *const defs.SpeciesInfo;
 
 const dt = Room.dt;
+const tile = grid.tile;
+const Trail = @import("Trail.zig");
+
+/// Seconds a gift of food keeps the peace, and a kill.
+pub const fed_time = 45;
+const kill_time = 20;
+const rival_distance = 110;
+/// Hunters give whoever walks in this many seconds before they come looking.
+const settle_time = 3;
+const trail_ticks = 20;
 
 pub fn think(r: *Room, e: *Ent) void {
+    if (e.is(.unoxcyte)) return unoxcyte.think(r, e);
     const c = &e.data.creature;
     const s = e.species().?;
     const i = s.info();
@@ -24,10 +36,19 @@ pub fn think(r: *Room, e: *Ent) void {
     c.hit_cool -= dt;
     c.provoked = @max(0, c.provoked - dt);
     c.reveal = @max(0, c.reveal - dt);
+    c.fed = @max(0, c.fed - dt);
+    c.appetite = @max(0, c.appetite - dt);
+    c.sink = false;
     if (e.stun <= 0) {
         if (r.tick_count % 10 == e.id % 10) acquire(r, e, i);
         const t = lookAt(r, c);
-        switch (s) {
+        const busy = c.state == .windup or c.state == .attack;
+        const food = if (busy) null else r.resolve(c.bait);
+        if (food != null and !food.?.dead) {
+            forage(r, e, i, food.?);
+        } else if (c.trailing and !busy) {
+            follow(r, e, s, i);
+        } else switch (s) {
             .skitter => skitter(r, e, i, t),
             .bulwark => bulwark(r, e, i, t),
             .volt_jelly => voltJelly(r, e, i, t),
@@ -39,6 +60,7 @@ pub fn think(r: *Room, e: *Ent) void {
             .mosshorn => mosshorn(r, e, i, t),
             .eel => eel(r, e, i, t),
             .phage => phage(r, e, i, t),
+            .unoxcyte => unreachable,
         }
     } else if (i.flies) e.vel = e.vel.scale(0.92);
     integrate(r, e, i);
@@ -51,21 +73,139 @@ fn lookAt(r: *Room, c: *const Creature) ?Sight {
     return .{ .pos = t.pos, .left = t.left, .wet = t.wet > 0 };
 }
 
+/// Whether it means harm to anyone.
+pub fn isAngry(e: *const Ent) bool {
+    const c = &e.data.creature;
+    return c.provoked > 0 or (e.species().?.info().hostile and c.fed <= 0);
+}
+
 fn acquire(r: *Room, e: *Ent, i: Info) void {
     const c = &e.data.creature;
+    const h = e.species().?.habits();
+    c.bait = if (c.fed > 0) .none else findFood(r, e, i, h);
     if (c.provoked > 0) if (r.resolve(c.target)) |t| {
         if (!t.dead and t.pos.dist(e.pos) < i.sight * 2.5) return;
     };
     c.target = .none;
-    if (!i.hostile) return;
+    c.trailing = false;
+    if (c.fed > 0) return;
     var best = i.sight;
-    for (r.ents()) |*p| {
-        if (p.kind != .player or p.dead) continue;
-        const d = p.pos.dist(e.pos);
-        if (d >= best or !combat.sees(r, e.pos, p.pos)) continue;
+    for (r.ents()) |*o| {
+        if (o.dead or !(if (o.kind == .player) i.hostile else wants(e, o, h))) continue;
+        const d = o.pos.dist(e.pos);
+        if (d >= best or !combat.sees(r, e.pos, o.pos)) continue;
         best = d;
-        c.target = p.ref();
+        c.target = o.ref();
     }
+    if (c.target.isNone() and h.hunts) hunt(r, e, i);
+}
+
+/// Whether one creature attacks another without being provoked.
+fn wants(e: *const Ent, o: *const Ent, h: defs.Habits) bool {
+    const s = o.species() orelse return false;
+    if (o.uid == e.uid or o.data.creature.hidden) return false;
+    const hungry = h.guard or e.data.creature.appetite <= 0;
+    if (o.sub == e.sub) {
+        if (h.rival and o.pos.dist(e.pos) < rival_distance) return true;
+        return h.cannibal and hungry and o.hp < o.max_hp * 0.5;
+    }
+    return hungry and h.prey.contains(s) and (!e.is(.eel) or o.wet > 0);
+}
+
+fn findFood(r: *Room, e: *const Ent, i: Info, h: defs.Habits) entity.Ref {
+    var best = i.sight;
+    var food: entity.Ref = .none;
+    for (r.ents()) |*o| {
+        if (o.dead or o.pickupKind() != .ingredient or !o.data.pickup.offered) continue;
+        if (!h.eats.contains(@fromBackingInt(@intCast(o.data.pickup.item)))) continue;
+        if (e.is(.eel) and r.field.view().atPos(o.pos).fluid != .water) continue;
+        const d = o.pos.dist(e.pos);
+        if (d >= best or !combat.sees(r, e.pos, o.pos)) continue;
+        best = d;
+        food = o.ref();
+    }
+    return food;
+}
+
+/// Goes after the nearest player it cannot see. All hunters of one gait in a room share a trail and so a victim.
+fn hunt(r: *Room, e: *Ent, i: Info) void {
+    const c = &e.data.creature;
+    const gait: Trail.Gait = if (i.flies) .air else .ground;
+    const trail = &r.trails[@backingInt(gait)];
+    var victim = if (r.tick_count < trail.until) r.resolve(.{ .uid = trail.goal }) else null;
+    if (victim == null or victim.?.dead) {
+        var best = std.math.inf(f32);
+        victim = null;
+        for (r.ents()) |*p| {
+            if (p.kind != .player or p.dead or p.age < settle_time or p.pos.dist(e.pos) >= best) continue;
+            best = p.pos.dist(e.pos);
+            victim = p;
+        }
+        const v = victim orelse return;
+        trail.update(&r.field, gait, v.uid, v.pos, r.tick_count + trail_ticks);
+    }
+    c.target = victim.?.ref();
+    c.trailing = true;
+}
+
+/// Walks, jumps, climbs or flies along the trail.
+fn follow(r: *Room, e: *Ent, s: defs.Species, i: Info) void {
+    const c = &e.data.creature;
+    c.state = .chase;
+    c.hidden = switch (s) {
+        .stalker => c.reveal <= 0 and e.burn <= 0,
+        .burrower => e.ground and isSoft(r, e),
+        else => c.hidden,
+    };
+    const gait: Trail.Gait = if (i.flies) .air else .ground;
+    const next = r.trails[@backingInt(gait)].ahead(&r.field, gait, .{ .x = grid.truncTile(e.pos.x), .y = grid.truncTile(e.pos.y) }, 4) orelse {
+        return if (i.flies) drift(e, i.speed * 0.5) else wander(r, e, i.speed * 0.5);
+    };
+    const goal = grid.center(next.x, next.y);
+    if (@abs(goal.x - e.pos.x) > 2) e.left = goal.x < e.pos.x;
+    if (i.flies) return hover(e, goal, i.speed * 1.4, 0.08);
+    if (@abs(goal.x - e.pos.x) > 2) walk(e, i.speed) else e.vel.x *= 0.8;
+    const y = grid.truncTile(e.pos.y);
+    const cell = r.field.view().atPos(e.pos);
+    c.sink = next.y > y and next.x == grid.truncTile(e.pos.x);
+    if (next.y >= y) return;
+    if (cell.mat == .ladder or cell.fluid == .water) {
+        e.vel.y = -90;
+    } else if (e.ground and y - next.y >= 2) e.vel.y = -@sqrt(2 * 800 * tile * (math.float(y - next.y) + 1));
+}
+
+/// Makes for food that was put down, and eats one piece of it.
+fn forage(r: *Room, e: *Ent, i: Info, food: *Ent) void {
+    const c = &e.data.creature;
+    c.state = .chase;
+    c.hidden = false;
+    if (@abs(food.pos.x - e.pos.x) > 2) e.left = food.pos.x < e.pos.x;
+    if (i.flies) hover(e, food.pos, i.speed * 1.2, 0.08) else walk(e, i.speed);
+    if (food.age < 0.5 or !food.overlaps(e.pos, e.half.add(.splat(3)))) return;
+    food.data.pickup.count -= 1;
+    food.dead = food.data.pickup.count <= 0;
+    e.hp = @min(e.max_hp, e.hp + e.max_hp * 0.2);
+    r.emit(.heal, e.pos.sub(.init(0, e.half.y)), .zero, 0);
+    fill(r, c, fed_time);
+}
+
+fn fill(r: *Room, c: *Creature, seconds: f32) void {
+    c.fed = seconds;
+    c.appetite = seconds + r.appetite(20, 40);
+    c.provoked = 0;
+    c.target = .none;
+    c.trailing = false;
+    c.bait = .none;
+    c.state = .idle;
+}
+
+/// A predator that brought something down is full for a while.
+pub fn ateKill(r: *Room, by: entity.Ref) void {
+    const e = r.resolve(by) orelse return;
+    const s = e.species() orelse return;
+    const h = s.habits();
+    if (h.guard or !(h.cannibal or h.prey.count() > 0)) return;
+    fill(r, &e.data.creature, kill_time);
 }
 
 fn integrate(r: *Room, e: *Ent, i: Info) void {
@@ -74,7 +214,7 @@ fn integrate(r: *Room, e: *Ent, i: Info) void {
         e.vel.y = @min(300, e.vel.y + @as(f32, if (swim) 250 else 800) * dt);
         if (swim) e.vel.y = @min(e.vel.y, 50);
     }
-    const hit = body.move(r.field.view(), &e.pos, &e.vel, e.half, .{ .dt = dt, .grounded = e.ground and e.vel.y >= 0 });
+    const hit = body.move(r.field.view(), &e.pos, &e.vel, e.half, .{ .dt = dt, .grounded = e.ground and e.vel.y >= 0, .drop = e.data.creature.sink });
     e.ground = hit.floor;
     if (hit.left or hit.right) onWall(r, e, i, hit);
     if (e.ground and e.data.creature.state != .attack and e.stun > 0) e.vel.x *= 0.8;
@@ -95,7 +235,7 @@ fn onWall(r: *Room, e: *Ent, i: Info, hit: body.Hit) void {
     }
     if (c.state == .idle) {
         e.left = !e.left;
-    } else if (e.ground and !i.flies and !c.target.isNone()) e.vel.y = -250;
+    } else if (e.ground and !i.flies and !(c.target.isNone() and c.bait.isNone())) e.vel.y = -250;
 }
 
 fn enter(c: *Creature, state: entity.AiState, seconds: f32) void {
@@ -257,13 +397,18 @@ fn voltJelly(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
     if (c.t <= 0 and gap(e, t) < 46) enter(c, .windup, 0.55);
 }
 
-/// Tunnels unseen beneath soft ground and erupts underfoot. Bare metal keeps it on the surface.
-fn burrower(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
-    const c = &e.data.creature;
-    const soft = switch (r.field.at(grid.truncTile(e.pos.x), grid.truncTile(e.pos.y + e.half.y + 3)).mat) {
+/// Ground that a burrower can dig through.
+fn isSoft(r: *const Room, e: *const Ent) bool {
+    return switch (r.field.at(grid.truncTile(e.pos.x), grid.truncTile(e.pos.y + e.half.y + 3)).mat) {
         .rock, .dirt, .moss, .ice, .flesh => true,
         else => false,
     };
+}
+
+/// Tunnels unseen beneath soft ground and erupts underfoot. Bare metal keeps it on the surface.
+fn burrower(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
+    const c = &e.data.creature;
+    const soft = isSoft(r, e);
     const feet = e.pos.add(.init(0, e.half.y));
     if (c.hidden and e.ground and !soft) c.hidden = false;
     const t = target orelse {

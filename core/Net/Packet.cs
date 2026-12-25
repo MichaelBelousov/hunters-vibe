@@ -7,7 +7,7 @@ namespace Bounty.Core.Net;
 /// Layouts and numbers here must match server/src/protocol.zig.
 public static class Wire
 {
-    public const int Version = 14;
+    public const int Version = 16;
     public const int DefaultPort = 27015;
     public const int MaxPacket = 1200;
     public const int HelloSize = 48;
@@ -19,7 +19,7 @@ public static class Wire
 
     public enum Ask : byte { Hello, Input, Command, Leave }
     public enum Tell : byte { Challenge, Welcome, Refused, State, Stream }
-    public enum Message : byte { NewRun, Room, Tiles, Bag, Map, Marker, Roster, Text, Notice, Claimed, Died, Victory }
+    public enum Message : byte { NewRun, Room, Tiles, Bag, Map, Marker, Roster, Text, Notice, Claimed, Died, Victory, Radar }
     public enum Command : byte { Move, Use, SelectLayout, ScrollLayout, Craft, Discard, Conjure }
 }
 

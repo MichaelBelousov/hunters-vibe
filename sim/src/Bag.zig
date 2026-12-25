@@ -6,7 +6,10 @@ const WeaponType = defs.WeaponType;
 
 const Bag = @This();
 
-pub const PickupKind = enum(u8) { weapon, ability, ingredient, module, medkit };
+pub const PickupKind = enum(u8) { weapon, ability, ingredient, module, medkit, part };
+/// Pieces that make one keycard. All those for the first card come first.
+pub const parts_per_key = 3;
+pub const part_count = 3 * parts_per_key;
 pub const Zone = enum(u8) { hands, body, pack };
 /// How many pairs of hands the row of weapons has. Only one is in use at a time.
 pub const layouts = 5;
@@ -80,8 +83,10 @@ pub fn view(b: *const Bag) []const Item {
     return b.buf[0..b.len];
 }
 
-pub fn stack(kind: PickupKind) i32 {
+/// For an ability, how far it can be upgraded by finding it again.
+pub fn stack(kind: PickupKind, sub: u8) i32 {
     return switch (kind) {
+        .ability => if (isKey(kind, sub) or sub == @backingInt(Ability.thermal_shell)) 1 else 3,
         .ingredient => 10,
         .medkit => 3,
         else => 1,
@@ -105,10 +110,33 @@ pub fn isBound(kind: PickupKind, sub: u8) bool {
 pub fn exists(kind: PickupKind, sub: u8) bool {
     return switch (kind) {
         .weapon => sub > 0 and sub < defs.count(WeaponType),
-        .ability => sub > 0 and sub < defs.count(Ability),
+        .ability => sub > 0 and sub <= @backingInt(Ability.core_power),
         .ingredient => sub < defs.count(defs.Ingredient),
         .module => sub < defs.count(defs.Module),
         .medkit => sub == 0,
+        .part => sub < part_count,
+    };
+}
+
+/// The keycard that a piece belongs to.
+pub fn keyOfPart(sub: u8) u8 {
+    return @backingInt(Ability.red_key) + sub / parts_per_key;
+}
+
+/// Whether either hand has one of these in it.
+pub fn holds(b: *Bag, t: WeaponType) bool {
+    for (0..2) |h| {
+        if (b.hand(@intCast(h))) |i| if (i.weapon.type == t) return true;
+    }
+    return false;
+}
+
+/// Whether another one of these would be of any use.
+pub fn wants(b: *const Bag, kind: PickupKind, sub: u8) bool {
+    return switch (kind) {
+        .ability => b.total(kind, sub) < stack(kind, sub),
+        .part => !b.carries(kind, sub) and !b.carries(.ability, keyOfPart(sub)),
+        else => true,
     };
 }
 
@@ -141,7 +169,8 @@ fn shapeOf(kind: PickupKind, sub: u8) Shape {
         .weapon => if (@as(WeaponType, @fromBackingInt(@intCast(sub))).info().hands == 2) &.{"XX"} else one,
         .ability => switch (@as(Ability, @fromBackingInt(@intCast(sub)))) {
             .phase_dash => &.{ "X", "X" },
-            .grav_boots => &.{"X..X"},
+            .rocket_jump, .power_jump => &.{"X..X"},
+            .jetpack => &.{ "XX", "XX" },
             .thermal_shell => &.{ "XX", "XX" },
             else => one,
         },
@@ -312,7 +341,7 @@ pub fn worn(b: *const Bag, kind: PickupKind, sub: u8) u8 {
 
 pub fn hasRoom(b: *const Bag, kind: PickupKind, sub: u8) bool {
     for (b.view()) |*i| {
-        if (i.is(kind, sub) and i.count < stack(kind)) return true;
+        if (i.is(kind, sub) and i.count < stack(kind, sub)) return true;
     }
     return b.anySpot(&.{ .kind = kind, .sub = sub }) != null;
 }
@@ -322,13 +351,14 @@ pub fn add(b: *Bag, kind: PickupKind, sub: u8, count: i32, level: i32, condition
     var left = count;
     for (b.items()) |*i| {
         if (!i.is(kind, sub)) continue;
-        const n = @min(left, stack(kind) - i.count);
+        const n = @min(left, stack(kind, sub) - i.count);
         i.count += n;
         left -= n;
     }
+    if (!b.wants(kind, sub)) return left;
     for (b.len..max_items) |_| {
         if (left <= 0) break;
-        var item: Item = .{ .kind = kind, .sub = sub, .count = @min(left, stack(kind)) };
+        var item: Item = .{ .kind = kind, .sub = sub, .count = @min(left, stack(kind, sub)) };
         item.place = b.anySpot(&item) orelse break;
         if (kind == .weapon) {
             const t: WeaponType = @fromBackingInt(@intCast(sub));
@@ -384,7 +414,10 @@ pub fn canCraft(b: *Bag, recipe: defs.Recipe) bool {
             const i = b.hand(0) orelse return false;
             return i.weapon.info().life > 0 and i.weapon.condition < 0.99;
         },
-        .upgrade => |h| return (b.hand(h) orelse return false).weapon.level < 4,
+        .upgrade => |h| {
+            const w = (b.hand(h) orelse return false).weapon;
+            return w.type != .radar and w.level < 4;
+        },
         .heal, .module => return true,
     }
 }
@@ -411,8 +444,8 @@ pub fn move(b: *Bag, uid: u32, to: Place) bool {
     }
     if (n == 1) {
         const o = b.byUid(in_way[0]).?;
-        if (o.is(item.kind, item.sub) and o.count < stack(item.kind)) {
-            const k = @min(item.count, stack(item.kind) - o.count);
+        if (o.is(item.kind, item.sub) and o.count < stack(item.kind, item.sub)) {
+            const k = @min(item.count, stack(item.kind, item.sub) - o.count);
             o.count += k;
             item.count -= k;
             if (item.count == 0) b.remove(uid);

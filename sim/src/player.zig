@@ -17,6 +17,12 @@ const gravity: f32 = 900;
 const max_fall: f32 = 340;
 const dash_speed: f32 = 400;
 const dash_length: f32 = 0.17;
+/// Seconds between dashes, by level.
+const dash_wait = [4]f32{ 0.55, 0.55, 0.42, 0.3 };
+/// Seconds of thrust between landings, by level of the jetpack.
+pub const jet_time = [4]f32{ 0, 0.7, 1.1, 1.5 };
+const jet_speed: f32 = 185;
+const jet_thrust: f32 = 2200;
 const climb_up: f32 = 100;
 const climb_down: f32 = 135;
 const tile: f32 = grid.tile;
@@ -57,21 +63,38 @@ pub const MoveState = extern struct {
     dash_time: f32 = 0,
     dash_cool: f32 = 0,
     drop_time: f32 = 0,
+    /// Seconds of thrust left.
+    fuel: f32 = 0,
     face: i8 = 0,
     wall: i8 = 0,
     kicked: i8 = 0,
     air_jumps: u8 = 0,
     ground: bool = false,
     climb: bool = false,
+    jet: bool = false,
+    /// Left the ground, a wall or thin air by jumping in this very step.
+    jumped: bool = false,
     prev: Buttons = .{},
+    /// In the grip of something that has to let go first.
+    held: bool = false,
+    _: u8 = 0,
 };
 
 pub fn step(s: *MoveState, input: Input, g: Grid, gates: []const Gate, abilities: u32) void {
     const b = input.buttons;
     const pressed = b.since(s.prev);
     s.prev = b;
+    s.jumped = false;
     const dir = axis(b.left, b.right);
     if (dir != 0) s.face = @intFromFloat(dir);
+    if (s.held) {
+        s.vel = .zero;
+        s.dash_time = 0;
+        s.buffer = 0;
+        s.climb = false;
+        s.jet = false;
+        return;
+    }
 
     const mid = g.atPos(s.pos);
     const wet = mid.fluid != .none and mid.level >= 3;
@@ -82,7 +105,7 @@ pub fn step(s: *MoveState, input: Input, g: Grid, gates: []const Gate, abilities
     s.dash_cool = @max(0, s.dash_cool - dt);
     s.drop_time = @max(0, s.drop_time - dt);
     if (s.ground or s.climb or wet) s.kicked = 0;
-    if (s.ground and body.has(abilities, .grav_boots)) s.air_jumps = 1;
+    if (s.ground) refill(s, abilities);
 
     if (pressed.dash and s.dash_cool <= 0 and body.has(abilities, .phase_dash)) {
         const d: Vec2 = .init(dir, axis(b.up, b.down));
@@ -91,7 +114,7 @@ pub fn step(s: *MoveState, input: Input, g: Grid, gates: []const Gate, abilities
         else
             d.normalized();
         s.dash_time = dash_length;
-        s.dash_cool = 0.55;
+        s.dash_cool = dash_wait[body.level(abilities, .phase_dash)];
     }
 
     if (s.dash_time > 0) {
@@ -109,7 +132,7 @@ pub fn step(s: *MoveState, input: Input, g: Grid, gates: []const Gate, abilities
         .dt = dt,
         .grounded = s.ground and !rising,
         .drop = s.drop_time > 0 or (wet and b.down),
-        .barriers = .{ .gates = gates, .abilities = abilities, .dashing = s.dash_time > 0 },
+        .barriers = .{ .gates = gates, .abilities = abilities },
     });
     s.ground = hit.floor;
     s.wall = 0;
@@ -122,7 +145,13 @@ pub fn step(s: *MoveState, input: Input, g: Grid, gates: []const Gate, abilities
     }
 }
 
-/// Running, jumping, swimming and falling.
+fn refill(s: *MoveState, abilities: u32) void {
+    s.air_jumps = body.level(abilities, .rocket_jump);
+    s.fuel = jet_time[body.level(abilities, .jetpack)];
+    s.jet = false;
+}
+
+/// Running, jumping, swimming, flying and falling.
 fn steer(s: *MoveState, b: Buttons, pressed: Buttons, dir: f32, wet: bool, ice: bool) void {
     const wall: f32 = @floatFromInt(s.wall);
     const target = dir * speed * @as(f32, if (wet) 0.7 else 1);
@@ -139,22 +168,32 @@ fn steer(s: *MoveState, b: Buttons, pressed: Buttons, dir: f32, wet: bool, ice: 
             s.vel.y = -jump_vel;
             s.buffer = 0;
             s.coyote = 0;
+            s.jumped = true;
         } else if (s.wall != 0 and s.wall != s.kicked) {
             s.vel = .init(-wall * 210, -jump_vel * 0.6);
             s.kicked = s.wall;
             s.buffer = 0;
+            s.jumped = true;
         } else if (s.air_jumps > 0 and !wet) {
             s.air_jumps -= 1;
             s.vel.y = -jump_vel;
             s.buffer = 0;
+            s.jumped = true;
+        } else if (s.fuel > 0 and !wet) {
+            s.jet = true;
+            s.buffer = 0;
         }
     }
+    if (!b.jump or wet or s.fuel <= 0) s.jet = false;
 
     if (wet) {
         s.vel.y = if (b.jump and !b.down)
             approach(s.vel.y, -135, 900 * dt)
         else
             approach(s.vel.y, if (b.down) 110 else 45, 500 * dt);
+    } else if (s.jet and s.vel.y >= -jet_speed) {
+        s.fuel = @max(0, s.fuel - dt);
+        s.vel.y = approach(s.vel.y, -jet_speed, jet_thrust * dt);
     } else {
         const pull = if (s.vel.y < 0 and !b.jump) gravity * 1.9 else gravity;
         s.vel.y = @min(max_fall, s.vel.y + pull * dt);
@@ -177,11 +216,12 @@ fn climb(s: *MoveState, b: Buttons, pressed: Buttons, dir: f32, g: Grid, gates: 
     s.coyote = 0;
     s.buffer = 0;
     s.wall = 0;
-    if (body.has(abilities, .grav_boots)) s.air_jumps = 1;
+    refill(s, abilities);
     if (pressed.jump) {
         s.climb = false;
         s.drop_time = 0.2;
         s.vel = .init(dir * speed, if (b.down) 60 else -jump_vel);
+        s.jumped = !b.down;
         return false;
     }
 

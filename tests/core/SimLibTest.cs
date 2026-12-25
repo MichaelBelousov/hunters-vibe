@@ -40,8 +40,8 @@ public class SimLibTest
                     g.Cells[g.Idx(cx, cy)] = wet ? new Cell { Fluid = Fluid.Water, Level = 8 } : new Cell { Mat = mat };
                 }
             }
-            var gates = new[] { new Gate(Ability.PhaseDash, 160, 0, 176, 200), new Gate(Ability.GravBoots, 320, 80, 336, 288) };
-            int abilities = (int)Below(16);
+            var gates = new[] { new Gate(Ability.RedKey, 160, 0, 176, 200), new Gate(Ability.GreenKey, 320, 80, 336, 288) };
+            int abilities = (int)(Below(1 << 13) << 3 | Below(8) | Below(1 << 10) << 16);
             var s = new MoveState { Pos = new Vector2(256, 100) };
             uint buttons = 0;
             for (uint i = 0; i < 1500; i++)
@@ -51,7 +51,7 @@ public class SimLibTest
                 foreach (byte b in MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref s, 1))) hash = (hash ^ b) * 0x100000001b3;
             }
         }
-        AssertThat(hash).IsEqual(2812092174928053696UL);
+        AssertThat(hash).IsEqual(2558904383092795378UL);
     }
 
     [TestCase]
@@ -68,7 +68,7 @@ public class SimLibTest
     [TestCase]
     public void ShapesTurnClockwise()
     {
-        var boots = new Item { Kind = PickupKind.Ability, Sub = (byte)Ability.GravBoots };
+        var boots = new Item { Kind = PickupKind.Ability, Sub = (byte)Ability.RocketJump };
         AssertThat((boots.Shape(0).W, boots.Shape(0).H, boots.Shape(1).W, boots.Shape(1).H)).IsEqual(((byte)4, (byte)1, (byte)1, (byte)4));
         var loader = new Item { Kind = PickupKind.Module, Sub = (byte)Module.Loader };
         AssertThat((loader.Shape(0).Has(1, 1), loader.Shape(1).Has(0, 1), loader.Shape(1).Has(1, 1))).IsEqual((false, false, true));

@@ -16,6 +16,8 @@ const combat = @import("combat.zig");
 const gadgets = @import("gadgets.zig");
 const creatures = @import("creatures.zig");
 const boss = @import("boss.zig");
+const unoxcyte = @import("unoxcyte.zig");
+const Trail = @import("Trail.zig");
 const Command = @import("command.zig").Command;
 const Ent = entity.Ent;
 const Player = entity.Player;
@@ -40,7 +42,7 @@ const use_reach: f32 = 26;
 /// Set in the uid of every player, so they never collide with a room's own numbering.
 const player_bit = 1 << 31;
 
-pub const SpawnKind = enum(u8) { creature, flora, crate, lamp, terminal, portal, weapon, module, medkit, ability, boss, generator };
+pub const SpawnKind = enum(u8) { creature, flora, crate, lamp, terminal, portal, weapon, module, medkit, ability, boss, generator, part };
 /// Something to put in a new room. The position is where its feet go.
 pub const Spawn = extern struct { kind: SpawnKind, sub: u8 = 0, elite: bool = false, pos: Vec2 };
 
@@ -50,7 +52,11 @@ pub const Options = struct {
     cells: []const grid.Cell,
     gates: []const body.Gate = &.{},
     spawns: []const Spawn = &.{},
+    /// Where the feet of security terminals go once someone sets off the lockdown. None means there never is one.
+    locks: []const Vec2 = &.{},
     ring: u32 = 0,
+    /// Whether predators here go after other creatures for food.
+    hungry: bool = false,
     seed: u64,
     /// Most entities at once, players included.
     max_ents: u16 = 256,
@@ -72,6 +78,11 @@ pub const Traveler = struct {
         return t;
     }
 };
+
+pub const max_locks = 4;
+const Lockdown = enum { none, armed, active, over };
+/// How far from every door someone has to be to set off a lockdown.
+const lock_depth = 100;
 
 pub const Heat = struct { key: i32, value: f32 };
 pub const Wall = struct { cell: u16, due: u32, owner: Ref };
@@ -105,6 +116,7 @@ field: Field,
 cells: CellSim = .{},
 gates: []body.Gate,
 ring: u32,
+hungry: bool,
 rng: Rng,
 tick_count: u32 = 0,
 
@@ -117,6 +129,8 @@ next_id: u16 = 1,
 
 players: []Player,
 seat_used: []bool,
+/// The way to whichever player is being hunted, by gait.
+trails: [Trail.gaits]Trail = @splat(.{}),
 
 fx: List(entity.Fx, max_fx) = .{},
 notices: List(entity.Notice, max_notices) = .{},
@@ -126,6 +140,8 @@ heat: List(Heat, 512) = .{},
 wounds: List(Wound, max_wounds) = .{},
 walls: List(Wall, 256) = .{},
 charge: CellSim.Charge = .{},
+lockdown: Lockdown = .none,
+locks: List(Vec2, max_locks) = .{},
 
 pub fn init(gpa: std.mem.Allocator, o: Options) !Room {
     var field: Field = try .init(gpa, o.w, o.h, o.cells);
@@ -137,9 +153,13 @@ pub fn init(gpa: std.mem.Allocator, o: Options) !Room {
     const players = try gpa.alloc(Player, o.max_players);
     errdefer gpa.free(players);
     const seat_used = try gpa.alloc(bool, o.max_players);
+    errdefer gpa.free(seat_used);
     @memset(seat_used, false);
-    var r: Room = .{ .field = field, .gates = gates, .ring = o.ring, .rng = .init(o.seed), .buf = buf, .players = players, .seat_used = seat_used };
+    const trails = try newTrails(gpa, field.cells.len);
+    var r: Room = .{ .trails = trails, .field = field, .gates = gates, .ring = o.ring, .hungry = o.hungry, .rng = .init(o.seed), .buf = buf, .players = players, .seat_used = seat_used };
     for (o.spawns) |s| r.spawn(s);
+    for (o.locks) |at| r.locks.add(at);
+    if (o.locks.len > 0) r.lockdown = .armed;
     r.flush();
     return r;
 }
@@ -150,6 +170,14 @@ pub fn deinit(r: *Room, gpa: std.mem.Allocator) void {
     gpa.free(r.buf);
     gpa.free(r.players);
     gpa.free(r.seat_used);
+    for (r.trails) |t| gpa.free(t.dist);
+}
+
+fn newTrails(gpa: std.mem.Allocator, cells: usize) ![Trail.gaits]Trail {
+    var trails: [Trail.gaits]Trail = @splat(.{});
+    errdefer for (trails) |t| gpa.free(t.dist);
+    for (&trails) |*t| t.dist = try gpa.alloc(u16, cells);
+    return trails;
 }
 
 /// Gives back the memory that only a room with players in it needs. Nothing may happen in it until `wake`.
@@ -157,6 +185,10 @@ pub fn rest(r: *Room, gpa: std.mem.Allocator) void {
     std.debug.assert(r.fresh == 0);
     gpa.free(r.players);
     r.players = &.{};
+    for (&r.trails) |*t| {
+        gpa.free(t.dist);
+        t.* = .{};
+    }
     const kept = gpa.realloc(r.buf, r.len) catch return;
     r.buf = kept;
 }
@@ -164,7 +196,10 @@ pub fn rest(r: *Room, gpa: std.mem.Allocator) void {
 pub fn wake(r: *Room, gpa: std.mem.Allocator, max_ents: u16) !void {
     if (r.players.len > 0) return;
     if (r.buf.len <= max_ents) r.buf = try gpa.realloc(r.buf, @as(usize, max_ents) + 1);
-    r.players = try gpa.alloc(Player, r.seat_used.len);
+    const players = try gpa.alloc(Player, r.seat_used.len);
+    errdefer gpa.free(players);
+    r.trails = try newTrails(gpa, r.field.cells.len);
+    r.players = players;
 }
 
 /// Excludes whatever was added since the last flush.
@@ -199,6 +234,31 @@ pub fn resolve(r: *Room, ref: Ref) ?*Ent {
 /// The player with this id, if they are in the room.
 pub fn playerById(r: *Room, id: u32) ?*Ent {
     return r.resolve(.{ .uid = id | player_bit });
+}
+
+/// Where a body of this size fits just inside a doorway that opens at a point.
+pub fn threshold(r: *const Room, at: Vec2, half: Vec2) ?Vec2 {
+    const p: Vec2 = .init(std.math.clamp(at.x, 8 + half.x, r.width() - 8 - half.x), std.math.clamp(at.y, 8 + half.y, r.height() - 8 - half.y));
+    for (0..4) |k| {
+        const up = p.sub(.init(0, math.float(k) * tile * 0.5));
+        if (!body.overlaps(r.field.view(), up, half)) return up;
+    }
+    return null;
+}
+
+/// Takes in a creature from another room.
+pub fn receive(r: *Room, creature: Ent, at: Vec2) void {
+    var e = creature;
+    e.uid = 0;
+    e.pos = at;
+    const c = &e.data.creature;
+    c.home = at;
+    c.bait = .none;
+    c.state = .chase;
+    c.t = 0.5;
+    _ = r.add(e);
+    r.emit(.dust, at.add(.init(0, e.half.y)), .zero, 0);
+    r.flush();
 }
 
 /// Joins the room at the next flush. The pointer stays valid until then.
@@ -251,6 +311,42 @@ pub fn flush(r: *Room) void {
     r.len = n;
 }
 
+fn shutIn(e: *Ent, p: *Player, on: bool) void {
+    p.locked_in = on;
+    changed(e, p);
+}
+
+/// Bars the doors once someone is well inside, until every security terminal is gone.
+fn tickLockdown(r: *Room) void {
+    const begin = switch (r.lockdown) {
+        .none, .over => return,
+        .armed => for (r.ents()) |*e| {
+            if (e.kind == .player and !e.dead and e.age > 1 and r.isDeep(e.pos)) break true;
+        } else return,
+        .active => for (r.ents()) |*e| {
+            if (e.kind == .lock and !e.dead) return;
+        } else false,
+    };
+    r.lockdown = if (begin) .active else .over;
+    if (begin) for (r.locks.slice()) |feet| {
+        r.stand(.lock, 0, .init(6, 10), feet, 80 * (1 + 0.3 * math.float(@min(r.ring, 3))));
+        r.emit(.dust, feet, .zero, 0);
+    };
+    for (r.ents()) |*e| {
+        const p = r.playerOf(e) orelse continue;
+        shutIn(e, p, begin);
+        r.notify(e, if (begin) .locked_in else .unlocked, .weapon, 0, @intCast(r.locks.len));
+    }
+}
+
+fn isDeep(r: *const Room, at: Vec2) bool {
+    for (r.gates) |g| {
+        const door: Vec2 = .init((g.x0 + g.x1) / 2, (g.y0 + g.y1) / 2);
+        if (g.ability == .clearance and door.dist(at) < lock_depth) return false;
+    }
+    return true;
+}
+
 fn forget(r: *Room, who: Ref) void {
     for (r.ents()) |*e| switch (e.data) {
         .creature => |*c| if (c.target.eql(who)) {
@@ -276,11 +372,14 @@ pub fn enter(r: *Room, t: Traveler, at: Vec2) ?*Ent {
     r.players[seat].move.pos = at;
     var e = t.ent;
     e.dead = false;
+    e.age = 0;
     e.pos = at;
     e.data = .{ .player = @intCast(seat) };
     const uid = r.add(e).uid;
     r.flush();
-    return r.resolve(.{ .uid = uid });
+    const in = r.resolve(.{ .uid = uid }).?;
+    if (r.lockdown == .active) shutIn(in, r.playerOf(in).?, true);
+    return in;
 }
 
 pub fn leave(r: *Room, e: *const Ent) Traveler {
@@ -289,6 +388,8 @@ pub fn leave(r: *Room, e: *const Ent) Traveler {
     // Numbers from this room mean nothing in the next, but what kind of thing it was still does.
     const hit = &t.player.last_hit_by;
     if (!hit.isNone() and hit.uid & player_bit == 0) hit.uid = Ref.elsewhere;
+    t.player.move.held = false;
+    if (t.player.locked_in) shutIn(&t.ent, &t.player, false);
     r.seat_used[seat] = false;
     const i = for (r.ents(), 0..) |*o, i| {
         if (o.uid == t.ent.uid) break i;
@@ -310,6 +411,7 @@ fn spawn(r: *Room, s: Spawn) void {
         .generator => r.stand(.generator, 0, .init(18, 17), s.pos, 1),
         .weapon => _ = r.drop(.weapon, s.sub, s.pos.sub(.init(0, 7)), .{ .floating = true }),
         .ability => _ = r.drop(.ability, s.sub, s.pos.sub(.init(0, 12)), .{ .floating = true }),
+        .part => _ = r.drop(.part, s.sub, s.pos.sub(.init(0, 12)), .{ .floating = true }),
         .module => _ = r.drop(.module, s.sub, s.pos.sub(.init(0, 7)), .{ .floating = true }),
         .medkit => _ = r.drop(.medkit, 0, s.pos.sub(.init(0, 7)), .{ .floating = true }),
         .boss => boss.spawn(r, s.pos),
@@ -345,8 +447,13 @@ pub fn spawnCreature(r: *Room, s: defs.Species, feet: Vec2, elite: bool) *Ent {
         .max_hp = hp,
         .elite = elite,
         .left = left,
-        .data = .{ .creature = .{ .t = t, .home = pos, .hidden = s == .burrower or s == .stalker } },
+        .data = .{ .creature = .{ .t = t, .home = pos, .hidden = s == .burrower or s == .stalker, .appetite = r.appetite(5, 40) } },
     });
+}
+
+/// Seconds until a creature here is hungry, which may be never.
+pub fn appetite(r: *Room, least: f32, most: f32) f32 {
+    return if (r.hungry) r.rng.range(least, most) else std.math.inf(f32);
 }
 
 const DropOptions = struct { count: i32 = 1, level: i32 = 1, condition: f32 = 1, floating: bool = false };
@@ -385,6 +492,10 @@ pub fn tick(r: *Room) void {
     }
     r.tickTissue();
     gadgets.tickWalls(r);
+    r.tickLockdown();
+    for (r.players, r.seat_used) |*p, used| {
+        if (used) p.move.held = false;
+    }
     for (r.ents()) |*e| {
         if (e.dead) continue;
         e.age += dt;
@@ -410,6 +521,7 @@ pub fn stepPlayer(r: *Room, e: *Ent, input: player.Input) ?entity.Kind {
     var in = input;
     const prev = p.move.prev;
     if (e.stun > 0) in.buttons = .{};
+    const air_jumps = p.move.air_jumps;
     player.step(&p.move, in, r.field.view(), r.gates, p.abilities);
     const angle = math.float(in.aim) * (std.math.tau / 65536.0);
     const aim: Vec2 = .polar(angle);
@@ -418,9 +530,17 @@ pub fn stepPlayer(r: *Room, e: *Ent, input: player.Input) ?entity.Kind {
     e.ground = p.move.ground;
     e.angle = angle;
     e.left = aim.x < 0;
+    p.slam_cool = @max(0, p.slam_cool - dt);
+    if (p.move.jumped) {
+        if (p.move.air_jumps < air_jumps) r.emit(.thrust, e.pos.add(.init(0, e.half.y)), .zero, 0);
+        gadgets.slam(r, e);
+    }
 
+    const pressed = in.buttons.since(prev);
+    if (p.move.held and (pressed.fire_l or pressed.fire_r)) unoxcyte.attacked(r, e);
     combat.usePlayer(r, e, in.buttons, prev, aim);
     r.autoPickup(e);
+    if (p.move.held) return null;
     return if (in.buttons.since(prev).interact) r.interact(e) else null;
 }
 
@@ -482,7 +602,7 @@ fn tickPickup(r: *Room, e: *Ent) void {
         if (who == null or who.?.pos.dist(e.pos) > 48) p.dropped_by = .none;
     }
     const kind = e.pickupKind().?;
-    if (e.age < 0.5 or kind == .weapon or kind == .ability) return;
+    if (e.age < 0.5 or isUsable(e.kind, e.sub)) return;
     for (r.ents()) |*o| {
         const pl = r.playerOf(o) orelse continue;
         const d = o.pos.sub(e.pos);
@@ -538,6 +658,7 @@ fn environment(r: *Room, e: *Ent) void {
 
     const heatproof = if (r.playerOf(e)) |p| p.has(.thermal_shell) else e.is(.emberback) or e.is(.burrower);
     const vulnerable = !heatproof and e.kind != .boss;
+    if (e.is(.unoxcyte)) lava = false;
     if (lava and vulnerable) _ = r.hurt(e, 45 * dt, .fire, .none, .zero);
     if ((fire or lava) and !water and vulnerable) e.burn = @max(e.burn, 2);
     if (e.burn > 0) {
@@ -612,7 +733,7 @@ pub fn hurt(r: *Room, e: *Ent, amount: f32, t: defs.DamageType, source: Ref, kno
                 if (b.data.boss.move == .dormant) return 0;
                 mul = bankWeakness(e.sub, t);
             },
-            .flora, .crate => {},
+            .flora, .crate, .lock => {},
             else => return 0,
         },
     }
@@ -632,21 +753,26 @@ pub fn hurt(r: *Room, e: *Ent, amount: f32, t: defs.DamageType, source: Ref, kno
     } else if (e.kind == .creature and !e.is(.bulwark)) {
         e.vel = e.vel.add(knock.scale(if (e.elite) 0.4 else 1));
     }
+    if (e.is(.unoxcyte)) unoxcyte.wounded(r, e, source, dealt);
     if (e.hp <= 0) r.kill(e, source);
     return dealt;
 }
 
 pub fn provoke(r: *Room, e: *Ent, source: Ref) void {
+    if (e.is(.unoxcyte)) return;
     var who = r.resolve(source) orelse return;
     if (who.data == .shot) who = r.resolve(who.data.shot.owner) orelse return;
     if (who.dead) return;
     e.data.creature.provoked = 14;
     e.data.creature.target = who.ref();
+    e.data.creature.trailing = false;
+    e.data.creature.fed = 0;
     if (!e.is(.mosshorn)) return;
     for (r.ents()) |*o| {
         if (!o.is(.mosshorn) or o.uid == e.uid or o.pos.dist(e.pos) >= 220) continue;
         o.data.creature.provoked = 14;
         o.data.creature.target = who.ref();
+        o.data.creature.fed = 0;
     }
 }
 
@@ -662,10 +788,16 @@ pub fn kill(r: *Room, e: *Ent, source: Ref) void {
         },
         .creature => {
             const s = e.species().?;
+            if (s == .unoxcyte) {
+                unoxcyte.spill(r, e);
+                r.events.add(.{ .kind = .unoxcyte_died, .who = e.ref(), .killer = source });
+                return;
+            }
             const n = 1 + r.rng.below(s.info().drop_max) + @as(u32, if (e.elite) 3 else 0);
             for (0..n) |_| _ = r.drop(.ingredient, @backingInt(s.info().drop), e.pos, .{});
             if (r.rng.chance(if (e.elite) 1 else 0.1)) _ = r.drop(.medkit, 0, e.pos, .{});
             if (e.elite) _ = r.drop(.module, @intCast(r.rng.below(defs.count(defs.Module))), e.pos, .{});
+            creatures.ateKill(r, source);
             if (s == .emberback) combat.explode(r, e.pos, 34, 26, e.ref(), e.wet <= 0);
         },
         .boss => r.events.add(.{ .kind = .boss_died, .who = e.ref(), .killer = source }),
@@ -674,6 +806,10 @@ pub fn kill(r: *Room, e: *Ent, source: Ref) void {
             const item = if (r.rng.chance(0.6)) @backingInt(defs.Ingredient.circuit) else r.rng.below(defs.count(defs.Ingredient));
             _ = r.drop(.ingredient, @intCast(item), e.pos, .{});
             if (r.rng.chance(0.35)) _ = r.drop(.medkit, 0, e.pos, .{});
+        },
+        .lock => {
+            combat.explode(r, e.pos, 22, 0, e.ref(), false);
+            _ = r.drop(.ingredient, @backingInt(defs.Ingredient.circuit), e.pos, .{});
         },
         .bank => combat.explode(r, e.pos, 26, 0, e.ref(), false),
         else => {},
@@ -792,11 +928,14 @@ fn scatterLoot(r: *Room, e: *Ent, killer: Ref) void {
 
 /// Recomputes what a player's bag gives them.
 pub fn refresh(e: *Ent, p: *Player) void {
-    p.abilities = if (p.core_power) 1 << @backingInt(body.Ability.core_power) else 0;
-    for (@backingInt(body.Ability.phase_dash)..@backingInt(body.Ability.core_power)) |a| {
-        const sub: u8 = @intCast(a);
-        const on = if (Bag.isKey(.ability, sub)) p.bag.carries(.ability, sub) else p.bag.worn(.ability, sub) > 0;
-        if (on) p.abilities |= @as(u32, 1) << @intCast(a);
+    p.abilities = 0;
+    if (p.core_power) p.abilities |= 1 << @backingInt(body.Ability.core_power);
+    if (!p.locked_in) p.abilities |= 1 << @backingInt(body.Ability.clearance);
+    for (p.bag.view()) |*i| {
+        if (i.kind != .ability) continue;
+        if (Bag.isKey(i.kind, i.sub)) {
+            p.abilities |= @as(u32, 1) << @intCast(i.sub);
+        } else if (i.place.zone == .body) p.abilities |= body.worn(@fromBackingInt(@intCast(i.sub)), @intCast(i.count));
     }
     for (&p.modules, 0..) |*m, i| m.* = p.bag.worn(.module, @intCast(i));
     e.max_hp = 100 + 20 * math.float(p.module(.vital));
@@ -805,12 +944,22 @@ pub fn refresh(e: *Ent, p: *Player) void {
 
 const GiveOptions = struct { count: i32 = 1, level: i32 = 1, condition: f32 = 1 };
 
-/// Returns how many did not fit.
+/// Returns how many did not fit. The last piece of a keycard turns all of them into the card.
 pub fn give(e: *Ent, p: *Player, kind: Bag.PickupKind, sub: u8, o: GiveOptions) i32 {
     const left = p.bag.add(kind, sub, o.count, o.level, o.condition);
+    if (kind == .part) assemble(&p.bag, sub);
     refresh(e, p);
     p.bag_changed = true;
     return left;
+}
+
+fn assemble(bag: *Bag, part: u8) void {
+    const first = part / Bag.parts_per_key * Bag.parts_per_key;
+    for (0..Bag.parts_per_key) |i| {
+        if (!bag.carries(.part, first + @as(u8, @intCast(i)))) return;
+    }
+    for (0..Bag.parts_per_key) |i| _ = bag.spend(.part, first + @as(u8, @intCast(i)), 1);
+    _ = bag.add(.ability, Bag.keyOfPart(part), 1, 1, 1);
 }
 
 /// How far something is from a player who wants to use it, or null if it is out of reach or of no use.
@@ -828,7 +977,10 @@ pub fn useDistance(kind: entity.Kind, sub: u8, pos: Vec2, at: Vec2) ?f32 {
 fn isUsable(kind: entity.Kind, sub: u8) bool {
     return switch (kind) {
         .portal, .terminal, .generator => true,
-        .pickup => sub == @backingInt(Bag.PickupKind.weapon) or sub == @backingInt(Bag.PickupKind.ability),
+        .pickup => switch (std.enums.fromInt(Bag.PickupKind, sub) orelse return false) {
+            .weapon, .ability, .part => true,
+            else => false,
+        },
         else => false,
     };
 }
@@ -839,7 +991,7 @@ fn interact(r: *Room, e: *Ent) ?entity.Kind {
     var reach = use_reach;
     for (r.ents()) |*o| {
         if (o.dead) continue;
-        if (o.pickupKind() == .ability and p.bag.carries(.ability, o.data.pickup.item)) continue;
+        if (o.pickupKind()) |kind| if (!p.bag.wants(kind, o.data.pickup.item)) continue;
         const d = useDistance(o.kind, o.sub, o.pos, e.pos) orelse continue;
         if (d >= reach) continue;
         best = o;
@@ -851,7 +1003,7 @@ fn interact(r: *Room, e: *Ent) ?entity.Kind {
     return null;
 }
 
-/// Abilities and keycards on their pedestals stay there, so a visitor can never lock the owner out of progress.
+/// Pieces of keycards on their pedestals stay there, so a visitor can never lock the owner out of progress.
 fn take(r: *Room, e: *Ent, k: *Ent) void {
     const p = r.playerOf(e).?;
     const i = &k.data.pickup;
@@ -863,7 +1015,10 @@ fn take(r: *Room, e: *Ent, k: *Ent) void {
     }
     if (kind == .ability) {
         const idle = Bag.isGear(kind, i.item) and p.bag.worn(kind, i.item) == 0;
-        r.notify(e, if (idle) .took_idle_gear else .took_ability, kind, i.item, i.level);
+        r.notify(e, if (idle) .took_idle_gear else .took_ability, kind, i.item, p.bag.total(kind, i.item));
+        r.emit(.pulse, k.pos, .init(60, 0), 2);
+    } else if (kind == .part and !p.bag.carries(kind, i.item)) {
+        r.notify(e, .took_ability, .ability, Bag.keyOfPart(i.item), 1);
         r.emit(.pulse, k.pos, .init(60, 0), 2);
     } else if (kind == .ingredient or kind == .medkit) {
         r.notify(e, .gained, kind, i.item, i.count - left);
@@ -871,15 +1026,14 @@ fn take(r: *Room, e: *Ent, k: *Ent) void {
         const packed_away = kind == .weapon and p.bag.view()[p.bag.len - 1].place.zone == .pack;
         r.notify(e, if (packed_away) .took_to_pack else .took, kind, i.item, i.level);
     }
-    const pedestal = kind == .ability and i.floating;
+    const pedestal = kind == .part and i.floating;
     i.count = if (pedestal) 1 else left;
     k.dead = left == 0 and !pedestal;
 }
 
 fn autoPickup(r: *Room, e: *Ent) void {
     for (r.ents()) |*k| {
-        const kind = k.pickupKind() orelse continue;
-        if (k.dead or kind == .weapon or kind == .ability or !(k.age > 0.4)) continue;
+        if (k.dead or k.data != .pickup or isUsable(k.kind, k.sub) or !(k.age > 0.4)) continue;
         if (k.data.pickup.dropped_by.uid != e.uid and k.overlaps(e.pos, e.half)) r.take(e, k);
     }
 }
@@ -916,15 +1070,16 @@ pub fn putDown(r: *Room, e: *Ent, id: u8) void {
     const k = r.drop(i.kind, i.sub, e.pos, .{ .count = i.count, .level = i.level(), .condition = i.condition() });
     k.vel = .init(if (e.left) -90 else 90, -120);
     k.data.pickup.dropped_by = e.ref();
+    k.data.pickup.offered = true;
     p.bag.remove(i.uid);
     changed(e, p);
 }
 
-/// Debug only: hands over a full stack of anything, on the floor if it does not fit.
+/// Debug only: hands over a full stack of anything, or one level of an ability, on the floor if it does not fit.
 pub fn conjure(r: *Room, e: *Ent, kind: Bag.PickupKind, sub: u8) void {
     const p = r.playerOf(e).?;
-    if (kind == .ability and p.bag.carries(kind, sub)) return;
-    const left = give(e, p, kind, sub, .{ .count = Bag.stack(kind) });
+    if (!p.bag.wants(kind, sub)) return;
+    const left = give(e, p, kind, sub, .{ .count = if (kind == .ability) 1 else Bag.stack(kind, sub) });
     if (left > 0) _ = r.drop(kind, sub, e.pos, .{ .count = left });
 }
 

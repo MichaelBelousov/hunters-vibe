@@ -6,9 +6,11 @@ const Bag = @import("Bag.zig");
 const MoveState = @import("player.zig").MoveState;
 const Vec2 = @import("Vec2.zig").Vec2;
 
-pub const Kind = enum(u8) { player, creature, shot, pickup, flora, crate, lamp, terminal, portal, boss, bank, generator };
+pub const Kind = enum(u8) { player, creature, shot, pickup, flora, crate, lamp, terminal, portal, boss, bank, generator, lock };
 pub const ShotKind = enum(u8) { bullet, pellet, missile, bomb, napalm, ice_shard, bolt, orb, ember, seeker, flame, grenade, swap, disc, wall_seed, mine };
 pub const AiState = enum(u8) { idle, chase, windup, attack, recover };
+/// Seconds.
+pub const rise_time = 0.7;
 pub const BossMove = enum(u8) { dormant, idle, fan, floor, beam, seekers, drones };
 
 pub const Flags = packed struct(u16) {
@@ -21,7 +23,9 @@ pub const Flags = packed struct(u16) {
     ground: bool = false,
     act: bool = false,
     frozen: bool = false,
-    _: u7 = 0,
+    fed: bool = false,
+    jet: bool = false,
+    _: u5 = 0,
 };
 
 /// Names an entity, and still says what it was once it is gone.
@@ -58,11 +62,15 @@ pub const Player = struct {
     core_power: bool = false,
     /// Whether that world is their own.
     at_home: bool = false,
+    /// In a room whose doors only open once its terminals are gone.
+    locked_in: bool = false,
     scoped: bool = false,
     kills: u32 = 0,
     breath: f32 = 1,
     /// Seconds since last losing health.
     unhurt: f32 = 0,
+    /// Seconds until a power jump can hit again.
+    slam_cool: f32 = 0,
     fire_anim: f32 = 0,
     last_hit_by: Ref = .none,
     /// Set when the client's copy of the bag is out of date.
@@ -77,7 +85,7 @@ pub const Player = struct {
     }
 
     pub fn bounty(p: *const Player) u32 {
-        return 1 + p.kills * 2 + @popCount(p.abilities & 0b1110);
+        return 1 + p.kills * 2 + @popCount(p.abilities & 0b111110);
     }
 };
 
@@ -88,11 +96,25 @@ pub const Creature = struct {
     provoked: f32 = 0,
     reveal: f32 = 0,
     target: Ref = .none,
+    /// Following the target's trail rather than looking at it.
+    trailing: bool = false,
+    /// Dropping through the platform under it.
+    sink: bool = false,
+    /// Seconds left of being too full to fight.
+    fed: f32 = 0,
+    /// Seconds until it hunts for food again.
+    appetite: f32 = 0,
+    /// Food it is on its way to.
+    bait: Ref = .none,
     /// How the target was last seen, for the moments between its death and picking another.
     corpse: Sight = .{},
     home: Vec2,
     hidden: bool,
     shots: i32 = 0,
+    /// How firmly it holds its target, from 1 down to 0 for not at all.
+    grip: f32 = 0,
+    /// Where it is going, whoever is around.
+    away: ?Vec2 = null,
 };
 
 pub const Sight = struct { pos: Vec2 = .zero, left: bool = false, wet: bool = false };
@@ -119,6 +141,8 @@ pub const Pickup = struct {
     floating: bool,
     /// Whoever put this down has to step away before it is collected again.
     dropped_by: Ref = .none,
+    /// Put down by a player, so creatures take it for an offering.
+    offered: bool = false,
 };
 
 pub const Boss = struct {
@@ -208,18 +232,28 @@ pub const Ent = struct {
             .frozen = e.frozen > 0,
         } };
         switch (e.data) {
-            .none => {},
+            // Security terminals take a moment to come out of the floor.
+            .none => if (e.kind == .lock) {
+                l.anim = std.math.lossyCast(u8, e.age / rise_time * 255);
+            },
             .player => if (p) |who| {
                 const m = &who.move;
                 l.flags.act = who.fire_anim > 0;
                 l.flags.hidden = m.dash_time > 0;
+                l.flags.jet = m.jet;
                 l.anim = if (m.dash_time > 0) 3 else if (m.climb) 5 else if (!e.ground) (if (m.wall != 0) 4 else 2) else @intFromBool(@abs(e.vel.x) > 12);
                 l.a = if (who.bag.hand(0)) |i| i.sub else 0;
                 l.b = if (who.bag.hand(1)) |i| i.sub else 0;
             },
             .creature => |c| {
                 l.flags.hidden = c.hidden;
+                l.flags.fed = c.fed > 0;
                 l.anim = @backingInt(c.state);
+                if (e.is(.unoxcyte)) {
+                    l.flags.act = c.grip > 0;
+                    l.a = std.math.lossyCast(u8, e.half.x);
+                    l.b = std.math.lossyCast(u8, e.half.y);
+                }
             },
             .shot => |s| {
                 l.anim = @intFromBool(s.stuck or s.fuse >= 0);
@@ -273,6 +307,7 @@ pub const FxKind = enum(u8) {
     heal,
     frost,
     combo,
+    thrust,
 };
 
 pub const Combo = enum(u8) { shatter, thermal_shock, cook_off, overcharge, carom, live_wall };
@@ -289,11 +324,11 @@ pub const Notice = extern struct {
     /// For `gained`, how many.
     level: u8 = 0,
 
-    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged, gained };
+    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged, gained, locked_in, unlocked };
 };
 
 pub const Event = extern struct {
-    kind: enum(u8) { player_died, boss_died },
+    kind: enum(u8) { player_died, boss_died, unoxcyte_died },
     who: Ref,
     killer: Ref,
 };

@@ -122,6 +122,30 @@ public class NetTest
     }
 
     [TestCase]
+    public void RadarFindsTheUnoxcyteAndItsGripReachesTheClient()
+    {
+        using var rig = new Rig(1);
+        GameClient c = rig.Clients[0];
+        rig.Server.Give(c.Slot, PickupKind.Weapon, (int)WeaponType.Radar);
+        AssertBool(rig.Server.Summon(c.Slot, c.Move.Pos + new Vector2(60, 0))).IsTrue();
+        rig.Run(40);
+        AssertInt(c.Radar.Count).IsEqual(1);
+        var (who, x, y) = c.Radar[0];
+        RoomView room = c.Maps[c.Room!.World][c.Room.Id];
+        AssertInt(who).IsEqual(0);
+        AssertBool(x >= room.X && x <= room.X + room.CW && y >= room.Y && y <= room.Y + room.CH).IsTrue();
+        Ghost blob = c.Room.Ghosts.Values.Single(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte);
+        AssertBool(blob.A > 0 && blob.B > 0).IsTrue();
+        bool held = false;
+        for (int i = 0; i < 900 && !held; i++)
+        {
+            rig.Run(1);
+            held = c.Move.Held;
+        }
+        AssertBool(held).IsTrue();
+    }
+
+    [TestCase]
     public void EachPlayerStartsInTheirOwnWorld()
     {
         using var rig = new Rig(3);
@@ -228,7 +252,7 @@ public class NetTest
         AssertBool(c.Alive).IsTrue();
         AssertObject(c.KilledBy).IsNull();
         AssertInt(c.Room!.World).IsNotEqual(lost);
-        AssertInt(c.Abilities).IsEqual(0);
+        AssertInt(c.Abilities).IsEqual(1 << (int)Ability.Clearance);
         AssertInt(c.Bag.Items.Count).IsEqual(1);
         AssertInt(c.Maps.Count).IsEqual(1);
     }

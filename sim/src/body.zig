@@ -9,7 +9,26 @@ const eps: f32 = 0.01;
 /// The longest downward probe is just over one tile, which spans at most this many rows.
 const max_scan_rows = 4;
 
-pub const Ability = enum(u8) { none, phase_dash, grav_boots, thermal_shell, red_key, green_key, white_key, core_power, _ };
+/// What a player can do, and what a door can ask for. Doors only ever ask for keycards, power, and clearance, which
+/// everyone has except in a room that is locked down.
+pub const Ability = enum(u8) { none, phase_dash, rocket_jump, power_jump, jetpack, thermal_shell, red_key, green_key, white_key, core_power, clearance, _ };
+
+/// Above the bit for each ability, two more for how far each of those that are worn has been upgraded.
+const level_shift = 16;
+
+fn levelBit(a: Ability) u5 {
+    return @truncate(level_shift + 2 * (@backingInt(a) - 1));
+}
+
+/// 0 without it.
+pub fn level(abilities: u32, a: Ability) u2 {
+    return @truncate(abilities >> levelBit(a));
+}
+
+/// The bits of an ability worn at some level.
+pub fn worn(a: Ability, at: u2) u32 {
+    return @as(u32, 1) << @intCast(@backingInt(a)) | @as(u32, at) << levelBit(a);
+}
 
 pub fn has(abilities: u32, a: Ability) bool {
     return abilities >> @as(u5, @truncate(@backingInt(a))) & 1 != 0;
@@ -31,12 +50,10 @@ pub const Gate = extern struct {
 pub const Barriers = struct {
     gates: []const Gate = &.{},
     abilities: u32 = 0,
-    dashing: bool = false,
 
     fn blocking(b: Barriers, from: Vec2, to: Vec2, half: Vec2) ?Gate {
         for (b.gates) |g| {
-            const open = has(b.abilities, g.ability) and (g.ability != .phase_dash or b.dashing);
-            if (!open and g.overlaps(to, half) and !g.overlaps(from, half)) return g;
+            if (!has(b.abilities, g.ability) and g.overlaps(to, half) and !g.overlaps(from, half)) return g;
         }
         return null;
     }

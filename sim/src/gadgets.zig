@@ -29,7 +29,7 @@ pub fn chill(r: *Room, e: *Ent, base: f32) void {
     if (!e.isBody() or e.frozen > 0 or e.chill_proof > 0 or e.dead) return;
     var amount = base;
     if (e.wet > 0) amount *= 2;
-    if (e.elite or e.is(.bulwark)) amount *= 0.5;
+    if (e.elite or e.is(.bulwark) or e.is(.unoxcyte)) amount *= 0.5;
     e.chill += amount;
     if (e.chill < 1) return;
     e.chill = 0;
@@ -137,7 +137,7 @@ fn put(r: *Room, e: *Ent, at: Vec2) void {
 
 /// Trades places, feet to feet. Works on people, animals, crates and anything about to explode.
 pub fn swapPlaces(r: *Room, e: *Ent, o: *Ent, daze: f32) bool {
-    if (e.dead or o.dead or o.kind == .boss or o.kind == .bank or o.kind == .flora) return false;
+    if (e.dead or o.dead or o.kind == .boss or o.kind == .bank or o.kind == .flora or o.kind == .lock or o.is(.unoxcyte)) return false;
     const mine = fitAt(r, .init(o.pos.x, o.pos.y + o.half.y - e.half.y), e.half);
     const theirs = fitAt(r, .init(e.pos.x, e.pos.y + e.half.y - o.half.y), o.half);
     if (mine == null or theirs == null) {
@@ -183,7 +183,7 @@ pub fn raiseWall(r: *Room, e: *Ent, at: Vec2, normal: Vec2) void {
         if (cy < 1 or (m != .empty and m != .energy)) break;
         const c = grid.center(x, cy);
         const blocked = for (r.ents()) |*o| {
-            const large = o.isBody() or o.kind == .boss or o.kind == .bank;
+            const large = o.isBody() or o.kind == .boss or o.kind == .bank or o.kind == .lock;
             if (!o.dead and large and o.overlaps(c, .splat(tile / 2 + 1))) break true;
         } else false;
         if (blocked) continue;
@@ -289,4 +289,22 @@ pub fn bounceGrenade(r: *Room, e: *Ent, hit: combat.TraceHit, dir: Vec2) void {
     e.pos = hit.pos.add(hit.normal.scale(1.5));
     e.vel = e.vel.reflect(hit.normal).scale(0.45);
     if (hit.normal.y < -0.5 and s.fuse < 0) s.fuse = fuse_seconds;
+}
+
+const slam_damage = [4]f32{ 0, 18, 28, 38 };
+const slam_radius = [4]f32{ 0, 42, 50, 58 };
+
+/// The shockwave of a power jump. It passes over explosives and leaves the ground whole.
+pub fn slam(r: *Room, e: *Ent) void {
+    const p = r.playerOf(e).?;
+    const level = body.level(p.abilities, .power_jump);
+    if (level == 0 or p.slam_cool > 0) return;
+    p.slam_cool = 0.3;
+    const at = e.pos.add(.init(0, e.half.y - 2));
+    r.emit(.pulse, at, .init(slam_radius[level], 0), 4);
+    for (r.ents()) |*o| {
+        if (!combat.shootable(o, e.ref()) or o.pos.dist(at) > slam_radius[level] + o.half.x or !combat.sees(r, e.pos, o.pos)) continue;
+        const away: f32 = if (o.pos.x < at.x) -1 else 1;
+        _ = r.hurt(o, slam_damage[level], .blast, e.ref(), .init(away * 170, -120));
+    }
 }

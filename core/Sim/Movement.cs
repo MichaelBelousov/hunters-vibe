@@ -23,11 +23,14 @@ public struct InputFrame
 public struct MoveState
 {
     public Vector2 Pos, Vel, DashDir;
-    public float Coyote, Buffer, DashTime, DashCool, DropTime;
+    public float Coyote, Buffer, DashTime, DashCool, DropTime, Fuel;
     public sbyte Face, Wall, Kicked;
     public byte AirJumps;
-    public bool Ground, Climb;
+    public bool Ground, Climb, Jet, Jumped;
     public Btn Prev;
+    /// In the grip of something, and going nowhere.
+    public bool Held;
+    public byte Spare;
 
     public readonly bool Dashing => DashTime > 0;
 }
@@ -38,6 +41,12 @@ public static class PlayerMove
     public const float Dt = 1f / 60f;
 
     public static bool Has(int abilities, Ability a) => (abilities & (1 << (int)a)) != 0;
+
+    /// How far a worn ability has been upgraded, 0 without it.
+    public static int Level(int abilities, Ability a) => (int)SimLib.AbilityLevel((uint)abilities, a);
+
+    /// Seconds of thrust between landings.
+    public static float JetTime(int abilities) => SimLib.JetTime((uint)abilities);
 
     public static void Step(ref MoveState s, in InputFrame input, TileGrid g, IReadOnlyList<Gate> gates, int abilities) =>
         SimLib.PlayerStep(ref s, input, g, gates, abilities);

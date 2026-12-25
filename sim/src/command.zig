@@ -42,5 +42,6 @@ pub fn isItem(kind: u8, sub: u8) bool {
         .module => sub < defs.count(defs.Module),
         .ingredient => sub < defs.count(defs.Ingredient),
         .medkit => sub == 0,
+        .part => sub < Bag.part_count,
     };
 }

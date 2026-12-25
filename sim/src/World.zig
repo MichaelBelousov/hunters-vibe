@@ -1,6 +1,6 @@
-//! The room graph of a world: concentric rings around the core at cell (0,0). Each ring holds a security room (a
-//! keycard), a locked vault (an ability) and a portal hall whose inward gate needs that ability, so progress always routes
-//! back through a portal. The first ring also holds the generator that powers the world's portals and the door to the core.
+//! The room graph of a world: concentric rings around the core at cell (0,0). Each ring holds the three pieces of its
+//! keycard, one of them in a security room. The card opens the ring's vault and the inward gate of its portal hall, so
+//! progress always routes back through a portal. Abilities and weapons are spread over the rooms and never open anything. The first ring also holds the generator that powers the world's portals and the door to the core.
 //! Graphs are redrawn until the core and the generator are both a long walk from the start and lie in different
 //! directions. Only the graph is settled up front; RoomBuilder fills in a room when somebody first enters it.
 const std = @import("std");
@@ -8,6 +8,7 @@ const math = @import("math.zig");
 const Noise = @import("noise.zig").Noise;
 const Rng = @import("Rng.zig");
 const Ability = @import("body.zig").Ability;
+const parts_per_key = @import("Bag.zig").parts_per_key;
 
 const World = @This();
 
@@ -26,7 +27,7 @@ pub const portal_h = 2;
 pub const max_exits = 2 * (portal_w + portal_h);
 const max_drafts = 400;
 /// More than any draft can hold: every room beyond the paths comes out of the extras budget.
-const draft_rooms = 512;
+pub const max_draft = 512;
 const lo = [ring_count]i32{ 11, 6, 1 };
 const hi = [ring_count]i32{ 17, 10, 5 };
 const extra_budget = [ring_count]i32{ 38, 22, 10 };
@@ -40,7 +41,7 @@ const sizes = [_]Size{
 };
 
 pub const Kind = enum(u8) { normal, portal, vault, cache, core, generator, security };
-pub const Theme = enum(u8) { cavern, fungal, flooded, ice, magma, base, living };
+pub const Theme = enum(u8) { cavern, fungal, flooded, ice, magma, base, unox_vein };
 
 pub const Side = enum(u8) {
     left,
@@ -104,7 +105,12 @@ pub const Node = struct {
     ring: u8,
     kind: Kind,
     theme: Theme,
-    reward: Ability,
+    /// An ability to be found here.
+    prize: Ability = .none,
+    /// Whether there is a weapon to be found here.
+    armed: bool = false,
+    /// Which piece of its ring's keycard is here.
+    part: ?u8 = null,
     settled: bool = false,
     exit_buf: [max_exits]Exit = undefined,
     exit_len: u8 = 0,
@@ -121,7 +127,7 @@ pub const Node = struct {
     }
 };
 
-pub const Targets = struct { portal: Pos, vault: Pos, key: Pos };
+pub const Targets = struct { portal: Pos, vault: Pos, parts: [parts_per_key]Pos };
 
 seed: u64,
 /// The first one is where the run starts.
@@ -146,7 +152,9 @@ pub fn init(gpa: std.mem.Allocator, seed: u64) !World {
     }
     if (best > 0) d.draw(seed, pick);
     var w: World = .{ .seed = seed, .rooms = try gpa.dupe(Node, d.rooms()), .targets = undefined, .drafts = drafts };
-    for (&w.targets, &d.plans) |*t, *p| t.* = .{ .portal = p.portal, .vault = p.vault, .key = p.key };
+    for (&w.targets, &d.plans) |*t, *p| t.* = .{ .portal = p.portal, .vault = p.vault, .parts = @splat(p.key) };
+    w.hideParts();
+    w.furnish();
     return w;
 }
 
@@ -169,8 +177,118 @@ pub fn keyOf(ring: u8) Ability {
     return @fromBackingInt(@intCast(@backingInt(Ability.red_key) + ring));
 }
 
-fn rewardOf(ring: u8) Ability {
-    return @fromBackingInt(@intCast(ring + 1));
+/// How many places are drawn at random before the most remote of them gets a piece.
+const hiding_tries = 6;
+
+/// One piece of each keycard is in the security room, the others in rooms that can be reached without that card.
+fn hideParts(w: *World) void {
+    var rng: Rng = .init(Rng.hash(w.seed, 0x9A27, 0, 0));
+    for (0..ring_count) |ring| {
+        var open: std.StaticBitSet(max_draft) = .empty;
+        open.set(0);
+        for (0..w.rooms.len) |_| {
+            const before = open.count();
+            for (w.rooms) |*n| {
+                if (open.isSet(n.id)) for (n.exits()) |e| {
+                    const locked = e.gate != .none and @backingInt(e.gate) >= @backingInt(keyOf(@intCast(ring)));
+                    if (!locked and !e.secret) open.set(e.neighbor);
+                };
+            }
+            if (open.count() == before) break;
+        }
+        var spots: [max_draft]u16 = undefined;
+        var len: usize = 0;
+        for (w.rooms) |*n| {
+            if (n.ring != ring) continue;
+            if (n.kind == .security) n.part = 0;
+            if (n.kind != .normal or !open.isSet(n.id)) continue;
+            spots[len] = n.id;
+            len += 1;
+        }
+        for (1..parts_per_key) |part| {
+            var best: ?u16 = null;
+            var most: i32 = -1;
+            for (0..hiding_tries) |_| {
+                const id = rng.pick(u16, spots[0..len]);
+                if (w.rooms[id].part != null) continue;
+                var nearest: i32 = far;
+                for (w.rooms) |*n| {
+                    if (n.ring != ring or (n.part == null and n.kind != .portal)) continue;
+                    var walk: Walk = undefined;
+                    route(w.rooms, id, n.id, &walk);
+                    nearest = @min(nearest, walk.hops());
+                }
+                if (nearest <= most) continue;
+                most = nearest;
+                best = id;
+            }
+            const id = best orelse for (spots[0..len]) |id| {
+                if (w.rooms[id].part == null) break id;
+            } else unreachable; // The way to the security room alone passes several.
+            w.rooms[id].part = @intCast(part);
+            w.targets[ring].parts[part] = .{ .x = w.rooms[id].x, .y = w.rooms[id].y };
+        }
+    }
+}
+
+/// Every how many ordinary rooms there is something to find.
+const prize_spacing = 5;
+
+/// Abilities in the order they will be come across: each kind once, then upgrades, as many as are of use.
+const Deck = struct {
+    cards: [13]Ability = undefined,
+    next: usize = 0,
+
+    fn init(rng: *Rng) Deck {
+        var d: Deck = .{};
+        for ([_]usize{ 0, 5, 9 }, [_]usize{ 5, 9, 13 }) |from, to| {
+            for (d.cards[from..to], @backingInt(Ability.phase_dash)..) |*c, a| c.* = @fromBackingInt(@intCast(a));
+            rng.shuffle(Ability, d.cards[from..to]);
+        }
+        return d;
+    }
+
+    fn draw(d: *Deck) Ability {
+        defer d.next += 1;
+        return d.cards[d.next];
+    }
+};
+
+/// Spreads abilities and weapons over the rooms, evenly along the walk outwards from the start.
+fn furnish(w: *World) void {
+    var walk: [max_draft]u16 = undefined;
+    var seen: std.StaticBitSet(max_draft) = .empty;
+    walk[0] = 0;
+    seen.set(0);
+    var len: usize = 1;
+    var plain: usize = 0;
+    var places: usize = 0;
+    for (0..w.rooms.len) |i| {
+        const n = &w.rooms[walk[i]];
+        for (n.exits()) |e| {
+            if (seen.isSet(e.neighbor)) continue;
+            seen.set(e.neighbor);
+            walk[len] = e.neighbor;
+            len += 1;
+        }
+        plain += @intFromBool(n.kind == .normal and n.part == null);
+        n.armed = n.kind == .vault or n.kind == .cache or (n.kind == .normal and n.part == null and plain % prize_spacing == 0);
+        places += @intFromBool(n.armed and n.kind != .vault);
+    }
+    var rng: Rng = .init(Rng.hash(w.seed, 0x7EA5, 0, 0));
+    var deck: Deck = .init(&rng);
+    const loose = @min(deck.cards.len - ring_count, places);
+    var k: usize = 0;
+    for (walk[0..w.rooms.len]) |id| {
+        const n = &w.rooms[id];
+        if (n.kind == .vault) n.prize = deck.draw();
+        if (!n.armed or n.kind == .vault) continue;
+        if ((k + 1) * loose / places > k * loose / places) {
+            n.prize = deck.draw();
+            n.armed = false;
+        }
+        k += 1;
+    }
 }
 
 /// Everything within a cell of the outer ring, addressed by position.
@@ -331,11 +449,11 @@ const Frontier = struct {
 const Draft = struct {
     seed: u64,
     rng: Rng,
-    room_buf: [draft_rooms]Node,
+    room_buf: [max_draft]Node,
     room_len: usize,
     /// Which room holds each cell.
     cells: [cell_count]?u16,
-    open: [draft_rooms]u16,
+    open: [max_draft]u16,
     open_len: usize,
     plans: [ring_count]Plan,
     generator: Pos,
@@ -356,7 +474,7 @@ const Draft = struct {
         d.planRing(0, start, start);
         _ = d.create(start, 0, .normal);
         // Each room is opened once.
-        for (0..draft_rooms) |_| {
+        for (0..max_draft) |_| {
             if (d.open_len == 0) break;
             const k = d.rng.below(@intCast(d.open_len));
             const id = d.open[k];
@@ -530,11 +648,6 @@ const Draft = struct {
             .ring = ring,
             .kind = kind,
             .theme = d.pickTheme(x, y, kind),
-            .reward = switch (kind) {
-                .vault => rewardOf(ring),
-                .security => keyOf(ring),
-                else => .none,
-            },
         };
         d.open[d.open_len] = id;
         d.open_len += 1;
@@ -574,7 +687,7 @@ const Draft = struct {
             else => return .base,
         }
         if (sample(d.seed ^ 0xBA5E, math.float(x) / 2.2, math.float(y) / 2.2) > 0.7) return .base;
-        if (sample(d.seed ^ 0x7E1A, math.float(x) / 2.6, math.float(y) / 2.6) > 0.7) return .living;
+        if (sample(d.seed ^ 0x7E1A, math.float(x) / 2.6, math.float(y) / 2.6) > 0.7) return .unox_vein;
         const weights = [_]f32{ 28, 22, 18, 18, 14 };
         var r = d.rng.range(0, 100);
         for (weights, [_]Theme{ .cavern, .fungal, .flooded, .ice, .magma }) |w, t| {
@@ -602,7 +715,7 @@ const Draft = struct {
                     d.connect(id, c, s, .normal, if (locked) keyOf(room.ring) else .none, false);
                 }
             }
-            if (room.kind == .portal) d.connect(id, p.portal, if (room.x > 0) .left else .right, .normal, rewardOf(room.ring), false);
+            if (room.kind == .portal) d.connect(id, p.portal, if (room.x > 0) .left else .right, .normal, keyOf(room.ring), false);
             if (room.kind == .normal or room.kind == .portal) d.addExtras(id, p);
         }
         room.settled = true;
@@ -629,10 +742,8 @@ const Draft = struct {
                 const r = d.rng.float();
                 if (r < 0.35) {
                     d.connect(id, c, s, .cache, .none, true);
-                } else if (r < 0.7) {
-                    d.connect(id, c, s, .cache, keyOf(@intCast(d.rng.between(room.ring, ring_count))), false);
                 } else {
-                    d.connect(id, c, s, .cache, @fromBackingInt(@intCast(d.rng.between(room.ring + 1, ring_count + 1))), false);
+                    d.connect(id, c, s, .cache, keyOf(@intCast(d.rng.between(room.ring, ring_count))), false);
                 }
             }
         }
@@ -663,7 +774,7 @@ const Draft = struct {
 
 /// Rooms passed on a walk, both ends included.
 pub const Walk = struct {
-    buf: [draft_rooms]u16,
+    buf: [max_draft]u16,
     len: usize,
 
     pub fn slice(w: *const Walk) []const u16 {
@@ -677,8 +788,8 @@ pub const Walk = struct {
 
 /// The shortest walk between two rooms, counting every door as open. It runs from `to` back to `from`.
 pub fn route(rooms: []const Node, from: u16, to: u16, out: *Walk) void {
-    var prev: [draft_rooms]?u16 = @splat(null);
-    var queue: [draft_rooms]u16 = undefined;
+    var prev: [max_draft]?u16 = @splat(null);
+    var queue: [max_draft]u16 = undefined;
     prev[from] = from;
     queue[0] = from;
     var head: usize = 0;

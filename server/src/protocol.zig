@@ -3,7 +3,7 @@
 const std = @import("std");
 const sim = @import("sim");
 
-pub const version = 14;
+pub const version = 16;
 /// Fits any path without fragmentation.
 pub const max_packet = 1200;
 pub const max_inputs = 16;
@@ -17,7 +17,7 @@ pub const Ask = enum(u8) { hello, input, command, leave, _ };
 /// From the server.
 pub const Tell = enum(u8) { challenge, welcome, refused, state, stream };
 /// Within the stream, after a 16 bit length.
-pub const Message = enum(u8) { new_run, room, tiles, bag, map, marker, roster, text, notice, claimed, died, victory };
+pub const Message = enum(u8) { new_run, room, tiles, bag, map, marker, roster, text, notice, claimed, died, victory, radar };
 pub const Refusal = enum(u8) { version, full };
 
 /// Hellos are padded to this, so a forged one never makes the server send more than it received.
@@ -31,6 +31,7 @@ pub fn fraction(v: f32) u8 {
 pub const ent_size = 15;
 pub const fx_size = 10;
 pub const tile_size = 2;
+pub const blip_size = 5;
 
 /// Writes fields into a buffer. Overflow is a programming error.
 pub const Writer = struct {
@@ -69,6 +70,12 @@ pub const Writer = struct {
     /// To the nearest sixteenth of a pixel.
     pub fn spot(w: *Writer, p: sim.Vec2) void {
         for ([_]f32{ p.x, p.y }) |v| w.int(i16, std.math.lossyCast(i16, @round((if (v == v) v else 0) * 16)));
+    }
+
+    /// Something a radar found: 0 for the unoxcyte or a player's id, and where it is in 32nds of a cell of the world graph.
+    pub fn blip(w: *Writer, who: u8, at: sim.Vec2) void {
+        w.int(u8, who);
+        for ([_]f32{ at.x, at.y }) |v| w.int(i16, std.math.lossyCast(i16, @floor(v * 32)));
     }
 
     /// Leaves a byte to count into.
@@ -129,7 +136,7 @@ pub const Writer = struct {
     }
 
     pub fn bag(w: *Writer, p: *sim.entity.Player) void {
-        w.int(u8, @truncate(p.abilities));
+        w.int(u32, p.abilities);
         w.int(u8, @intCast(p.bag.len));
         for (p.bag.items()) |*i| {
             for ([_]u8{ i.id, @backingInt(i.kind), i.sub, std.math.lossyCast(u8, i.count), std.math.lossyCast(u8, i.level()), fraction(i.condition()) }) |v| w.int(u8, v);
@@ -145,11 +152,13 @@ pub const Writer = struct {
 
     /// Everything prediction needs to replay unacknowledged input from here.
     pub fn moveState(w: *Writer, m: *const sim.MoveState) void {
-        for ([_]f32{ m.pos.x, m.pos.y, m.vel.x, m.vel.y, m.dash_dir.x, m.dash_dir.y, m.coyote, m.buffer, m.dash_time, m.dash_cool, m.drop_time }) |v| w.float(v);
+        for ([_]f32{ m.pos.x, m.pos.y, m.vel.x, m.vel.y, m.dash_dir.x, m.dash_dir.y, m.coyote, m.buffer, m.dash_time, m.dash_cool, m.drop_time, m.fuel }) |v| w.float(v);
         for ([_]i8{ m.face, m.wall, m.kicked }) |v| w.int(i8, v);
         w.int(u8, m.air_jumps);
         w.flag(m.ground);
         w.flag(m.climb);
+        w.flag(m.jet);
+        w.flag(m.held);
         w.int(u16, @bitCast(m.prev));
     }
 };

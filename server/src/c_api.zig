@@ -57,6 +57,24 @@ export fn bh_item_traits(kind: u8, sub: u8) ItemTraits {
     return .{ .exists = true, .key = Bag.isKey(k, sub), .gear = Bag.isGear(k, sub), .bound = Bag.isBound(k, sub) };
 }
 
+export fn bh_ability_level(abilities: u32, ability: u8) u32 {
+    return if (ability > 0 and ability < @backingInt(sim.Ability.red_key)) sim.body.level(abilities, @fromBackingInt(@intCast(ability))) else 0;
+}
+
+export fn bh_jet_time(abilities: u32) f32 {
+    return sim.player.jet_time[sim.body.level(abilities, .jetpack)];
+}
+
+export fn bh_key_of_part(sub: u8) u8 {
+    return Bag.keyOfPart(sub);
+}
+
+export fn bh_wants(list: [*]const Carried, len: u32, layout: u8, kind: u8, sub: u8) bool {
+    const b = bagOf(list, len, layout) orelse return false;
+    const k = std.enums.fromInt(Bag.PickupKind, kind) orelse return false;
+    return Bag.exists(k, sub) and b.wants(k, sub);
+}
+
 export fn bh_item_outline(kind: u8, sub: u8, rot: u8, out: *Bag.Outline) void {
     const k = std.enums.fromInt(Bag.PickupKind, kind);
     out.* = if (k != null and Bag.exists(k.?, sub)) Bag.outline(k.?, sub, @truncate(rot)) else .{};
