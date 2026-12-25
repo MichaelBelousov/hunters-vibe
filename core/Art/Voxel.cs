@@ -81,8 +81,8 @@ public sealed class Voxels
     readonly int _w, _h, _d;
     readonly byte[] _v;
     readonly List<Ramp> _inks = new() { new Ramp(0, 0, 0) };
-    float _cos = 1, _sin;
-    Vector2 _pivot;
+    float _cos = 1, _sin, _zoom = 1;
+    Vector2 _pivot, _about;
 
     public Voxels(int w, int h, int d)
     {
@@ -108,10 +108,20 @@ public sealed class Voxels
         return this;
     }
 
+    /// Scales later shapes about a point, before turning.
+    public Voxels Zoom(Vector2 about, float k)
+    {
+        _about = about;
+        _zoom = k;
+        return this;
+    }
+
     void Fill(Ramp r, Vector3 lo, Vector3 hi, Func<Vector3, bool> inside)
     {
         byte ink = Ink(r);
         bool turned = _sin != 0 || _cos != 1;
+        lo = new Vector3(_about + (new Vector2(lo.X, lo.Y) - _about) * _zoom, lo.Z);
+        hi = new Vector3(_about + (new Vector2(hi.X, hi.Y) - _about) * _zoom, hi.Z);
         if (turned)
         {
             Vector2 min = new(1e9f), max = new(-1e9f);
@@ -136,6 +146,8 @@ public sealed class Voxels
                 p.X = px * _cos + py * _sin + _pivot.X;
                 p.Y = -px * _sin + py * _cos + _pivot.Y;
             }
+            p.X = _about.X + (p.X - _about.X) / _zoom;
+            p.Y = _about.Y + (p.Y - _about.Y) / _zoom;
             if (inside(p)) _v[(z * _h + y) * _w + x] = ink;
         }
     }

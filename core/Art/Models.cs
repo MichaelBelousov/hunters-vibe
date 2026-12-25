@@ -10,6 +10,7 @@ public static class Models
     static readonly Ramp Steel = new(215, 0.12f, 0.5f), Dark = new(225, 0.18f, 0.24f), Gun = new(230, 0.14f, 0.36f), Cloth = new(230, 0.2f, 0.2f);
     static readonly Ramp Cyan = new(185, 0.9f, 0.62f, true), Amber = new(38, 0.95f, 0.6f, true), Red = new(355, 0.9f, 0.6f, true);
     static readonly Ramp Violet = new(275, 0.85f, 0.7f, true), Lime = new(110, 0.8f, 0.6f, true), White = new(50, 0.5f, 0.85f, true);
+    static readonly Ramp Frost = new(200, 0.55f, 0.78f, true), Olive = new(82, 0.38f, 0.36f), Tank = new(4, 0.7f, 0.42f), Hazard = new(50, 0.85f, 0.5f), Snow = new(205, 0.18f, 0.72f);
     static readonly Ramp Brass = new(42, 0.5f, 0.45f), Rust = new(18, 0.45f, 0.36f), Bone = new(48, 0.25f, 0.62f);
 
     public static readonly float[] PlayerHues = { 28, 200, 130, 330, 55, 265, 0, 170 };
@@ -40,6 +41,7 @@ public static class Models
                 2 => new Vector2(12f + i * 5, 23.5f - i * 2.5f),
                 3 => new Vector2(6f + i * 2, 21.5f + i * 2.5f),
                 4 => new Vector2(17f - i * 1, 21f + i * 4),
+                5 => new Vector2(16f, 23.2f + MathF.Sin(p) * 2.4f),
                 _ => new Vector2(11.7f + i * 4, 25.5f),
             };
             Vector2 knee = Knee(hip, foot, 4.6f, 1);
@@ -52,6 +54,7 @@ public static class Models
         v.Box(Steel, x - 6.5f, 9 + y, 4, x - 3, 15.5f + y, 11).Box(Cyan, x - 6.5f, 11 + y, 11, x - 5, 13 + y, 12);
         v.Ball(armor, x + 0.8f, 5.6f + y, 7.5f, 3.9f, 3.9f, 4).Box(Cyan, x + 2, 4.6f + y, 4, x + 5.4f, 6.8f + y, 11);
         v.Ball(Steel, x, 10.4f + y, 12, 2, 2, 2);
+        if (anim == 5) v.Tube(Cloth, x, 10, 13, x + 5, 5 - MathF.Sin(ph) * 2.5f, 13, 1.7f, 1.4f).Ball(Dark, x + 5.5f, 4.5f - MathF.Sin(ph) * 2.5f, 13, 1.7f);
         return v.Bake(new Vector2(13.5f, 17));
     }
 
@@ -65,14 +68,22 @@ public static class Models
         v.Turn(new Vector2(c, c), angle);
         if (w != WeaponType.None) v.Tube(Cloth, c, c + 1, z, c + 6, c + 1.5f, z, 1.6f).Ball(Dark, c + 6.5f, c + 1.5f, z, 1.8f);
         float g = c + 6;
-        switch (w)
+        WeaponType kind = WeaponInfo.Kind(w);
+        if (kind != w)
+        {
+            bool big = WeaponInfo.Of(w).Hands == 2;
+            v.Zoom(new Vector2(g, c), big ? 1.35f : 0.72f);
+            if (big) v.Box(Dark, g - 8, c - 0.5f, 3.5f, g - 1, c + 2.5f, 6.5f).Box(Brass, g - 9, c - 1.5f, 3, g - 7.5f, c + 4, 7);
+            else v.Box(Dark, g - 1, c, 3.5f, g + 2, c + 6, 6.5f);
+        }
+        switch (kind)
         {
             case WeaponType.Sidearm:
                 v.Box(Gun, g - 1, c - 1.5f, 3, g + 7, c + 1, 7).Box(Dark, g - 1, c, 4, g + 1.5f, c + 4, 6).Box(Amber, g + 5, c - 1, 7, g + 7, c, 8);
                 break;
             case WeaponType.MachineGun:
-                v.Box(Gun, g - 4, c - 2, 3, g + 7, c + 1.5f, 7).Tube(Steel, g + 7, c - 0.5f, z, g + 12, c - 0.5f, z, 0.9f);
-                v.Box(Brass, g + 2, c + 1, 3, g + 5, c + 6, 7).Box(Dark, g - 1, c, 4, g + 1, c + 4, 6).Box(Amber, g - 3, c - 2, 7, g + 1, c - 1, 8);
+                v.Box(Gun, g - 6, c - 2.5f, 3, g + 8, c + 1.5f, 7).Tube(Steel, g + 8, c - 1.5f, z, g + 15, c - 1.5f, z, 0.8f).Tube(Steel, g + 8, c + 0.8f, z, g + 15, c + 0.8f, z, 0.8f);
+                v.Ball(Brass, g + 4, c + 4.5f, z, 4, 4, 3).Ball(Dark, g + 4, c + 4.5f, z + 2.6f, 1.4f).Box(Dark, g - 2, c - 5, 4, g + 4, c - 4, 6).Box(Dark, g + 10, c - 2.6f, 3, g + 12, c + 2, 7);
                 break;
             case WeaponType.Shotgun:
                 v.Tube(Steel, g, c - 1, z - 1, g + 11, c - 1, z - 1, 1.2f).Tube(Steel, g, c - 1, z + 1.5f, g + 11, c - 1, z + 1.5f, 1.2f);
@@ -98,10 +109,10 @@ public static class Models
                 v.Ball(Violet, g + 12, c - 2, z, 3.6f, 4.4f, 1.6f).Box(Dark, g + 9, c - 0.5f, 3, g + 15, c + 2.5f, 7);
                 break;
             case WeaponType.Nunchuks:
-                v.Tube(Cyan, g - 1, c + 1, z, g + 5, c + 1, z, 1.2f);
-                float a = swing;
+                v.Tube(Amber, g - 1, c + 1, z, g + 5, c + 1, z, 1.3f);
+                float a = swing > 0 ? swing : 1.75f;
                 Vector2 e = new(g + 7 + MathF.Cos(a) * 8, c + 1 + MathF.Sin(a) * 8);
-                v.Tube(Steel, g + 5, c + 1, z, g + 7, c + 1, z, 0.6f).Tube(Cyan, g + 7, c + 1, z, e.X, e.Y, z, 1.2f);
+                v.Tube(Steel, g + 5, c + 1, z, g + 7, c + 1, z, 0.6f).Tube(Amber, g + 7, c + 1, z, e.X, e.Y, z, 1.3f);
                 break;
             case WeaponType.Missiles:
                 v.Box(Steel, g - 5, c - 4, 2, g + 6, c + 2, 8).Box(Dark, g + 6, c - 3.5f, 2.5f, g + 7, c + 1.5f, 7.5f);
@@ -113,6 +124,36 @@ public static class Models
             case WeaponType.Napalm:
                 v.Tube(Rust, g - 4, c - 0.5f, z, g + 9, c - 0.5f, z, 2.9f).Tube(Dark, g + 9, c - 0.5f, z, g + 12, c - 0.5f, z, 3.4f);
                 v.Ball(Brass, g - 3, c + 4, z, 3).Box(Amber, g + 10, c - 1.5f, 8, g + 12, c + 0.5f, 9);
+                break;
+            case WeaponType.FreezeRay:
+                v.Box(Snow, g - 3, c - 1, 3, g + 6, c + 2, 7).Tube(Frost, g - 3, c - 4, z, g + 4, c - 4, z, 2.4f);
+                for (int i = 0; i < 3; i++) v.Tube(Snow, g + 6 + i * 2.6f, c + 0.5f, z, g + 7.2f + i * 2.6f, c + 0.5f, z, 1.6f + i * 1.3f);
+                v.Ball(Frost, g + 14, c + 0.5f, z, 1.8f);
+                break;
+            case WeaponType.FlameThrower:
+                v.Tube(Dark, g - 3, c - 1, z, g + 17, c - 1, z, 1).Tube(Tank, g - 5, c + 4, z - 1, g + 5, c + 4, z - 1, 2.6f).Tube(Brass, g + 4, c + 3, z, g + 10, c - 1, z, 0.8f);
+                v.Box(Gun, g - 3, c - 2, 3, g + 3, c + 1, 7).Ball(Amber, g + 18.5f, c - 1.5f, z, 1.9f);
+                break;
+            case WeaponType.Grenades:
+                v.Ball(Olive, g + 1, c, z, 5, 5, 4).Ball(Dark, g + 1, c, z + 3.5f, 1.8f).Tube(Olive, g + 5, c - 1, z, g + 11, c - 1, z, 2.7f).Tube(Dark, g + 11, c - 1, z, g + 12, c - 1, z, 3.2f);
+                v.Box(Rust, g - 9, c - 1, 3.5f, g - 3, c + 2, 6.5f);
+                break;
+            case WeaponType.Swapper:
+                v.Box(Gun, g - 1, c - 1, 3, g + 4, c + 2, 7).Box(Dark, g - 1, c + 1, 4, g + 1.5f, c + 4, 6);
+                v.Tube(Steel, g + 3, c, z, g + 6, c - 4, z, 0.9f).Tube(Steel, g + 6, c - 4, z, g + 11, c - 4, z, 0.9f);
+                v.Tube(Steel, g + 3, c + 1, z, g + 6, c + 5, z, 0.9f).Tube(Steel, g + 6, c + 5, z, g + 11, c + 5, z, 0.9f).Ball(Violet, g + 9, c + 0.5f, z, 2.7f);
+                break;
+            case WeaponType.Ricochet:
+                v.Box(Gun, g - 1, c, 3, g + 5, c + 2, 7).Box(Dark, g - 1, c + 1, 4, g + 1.5f, c + 4, 6);
+                v.Ball(Lime, g + 6, c - 2, z, 4.6f, 4.6f, 1.6f).Ball(Dark, g + 6, c - 2, z + 1.2f, 1.7f);
+                break;
+            case WeaponType.WallGun:
+                v.Box(Snow, g - 1, c - 1, 3, g + 6, c + 2, 7).Box(Dark, g - 1, c + 1, 4, g + 1.5f, c + 4, 6);
+                v.Box(Gun, g + 6, c - 7, 3, g + 8, c + 8, 7).Box(Cyan, g + 8, c - 6, 4, g + 9.5f, c + 7, 6);
+                break;
+            case WeaponType.Mines:
+                v.Box(Hazard, g - 1, c - 4, 2, g + 7, c + 3, 8).Box(Dark, g + 1, c - 4, 8, g + 2.5f, c + 3, 9).Box(Dark, g + 4.5f, c - 4, 8, g + 6, c + 3, 9);
+                v.Ball(Dark, g + 9.5f, c, z, 1.6f, 3.4f, 3).Ball(Red, g + 11, c, z, 1.3f);
                 break;
         }
         return v.Bake(new Vector2(c, c));
@@ -238,6 +279,20 @@ public static class Models
                 v.Tube(Bone, 26, 7 + low, 11, 28, 2.5f + low, 12, 1, 0.8f).Tube(Bone, 28, 2.5f + low, 12, 32, 2 + low * 1.4f, 12, 0.8f, 0.4f);
                 return v.Bake(new Vector2(16, 18));
             }
+            case Species.Phage:
+            {
+                var pale = new Ramp(48, 0.3f, 0.62f);
+                var core = new Ramp(345, 0.8f, 0.6f, true);
+                var v = new Voxels(26, 26, 20);
+                for (int i = 0; i < 8; i++)
+                {
+                    float a = i / 8f * MathF.Tau + sin * 0.18f, r = (i % 2 == 0 ? 10.5f : 8.5f) + (act ? 1 : 0);
+                    float ex = 13 + MathF.Cos(a) * r, ey = 13 + MathF.Sin(a) * r;
+                    v.Tube(pale, 13, 13, 9, ex, ey, 9, 1.5f, 0.7f).Ball(core, ex, ey, 9.5f, 1.1f);
+                }
+                v.Ball(pale, 13, 13, 10, 5.6f, 5.4f + cos * 0.4f, 5.6f).Ball(core, 13, 13, 15, act ? 3 : 2.2f, act ? 3 : 2.2f, 1.6f);
+                return v.Bake(new Vector2(13, 13));
+            }
             default:
             {
                 var skin = new Ramp(165, 0.5f, 0.38f);
@@ -271,6 +326,11 @@ public static class Models
                 for (int i = -2; i <= 2; i++) v.Tube(petal, 9, 11, 6, 9 + i * 3.2f, 5 + MathF.Abs(i) * 1.8f - k, 6 + (i & 1), 1.5f, 0.5f);
                 v.Ball(White, 9, 10, 8, 1.3f);
                 break;
+            case Flora.Bladder:
+                var sac = new Ramp(322, 0.42f, 0.5f);
+                v.Tube(new Ramp(330, 0.35f, 0.32f), 9, 18.5f, 6, 9, 13, 6, 2.2f, 1.6f).Ball(sac, 9, 9, 6, 5.4f + k * 0.4f, 6, 5);
+                v.Tube(new Ramp(12, 0.75f, 0.6f, true), 6, 12, 10.6f, 8, 6, 10.8f, 0.7f).Tube(new Ramp(12, 0.75f, 0.6f, true), 8, 9, 11, 12, 7, 10.4f, 0.7f);
+                break;
             default:
                 var shard = new Ramp(290, 0.5f, 0.6f);
                 v.Tube(shard, 9, 18, 6, 9, 5 - k, 6, 2.4f, 0.4f).Tube(shard, 8, 18, 7, 3, 10 + k, 7, 1.8f, 0.4f).Tube(shard, 10, 18, 7, 15, 9, 7, 1.8f, 0.4f);
@@ -280,6 +340,9 @@ public static class Models
         return v.Bake(new Vector2(9, 13));
     }
 
+    public const int GeneratorFrames = 4;
+
+    /// Generator frame 0 is stopped, the rest are the running cycle.
     public static Sprite Prop(EntKind k, int frame)
     {
         switch (k)
@@ -290,6 +353,15 @@ public static class Models
                 v.Box(Rust, 1.5f, 2, 0, 14.5f, 15, 10).Box(Steel, 1.5f, 2, 0, 14.5f, 4, 11).Box(Steel, 1.5f, 13, 0, 14.5f, 15, 11);
                 v.Box(Steel, 6.5f, 2, 0, 9.5f, 15, 11).Box(Amber, 7, 7, 11, 9, 9, 12);
                 return v.Bake(new Vector2(8, 9));
+            }
+            case EntKind.Lamp when frame == 1:
+            {
+                var stalk = new Ramp(330, 0.35f, 0.36f);
+                var glow = new Ramp(28, 0.75f, 0.68f, true);
+                var v = new Voxels(16, 22, 12);
+                v.Tube(stalk, 8, 0, 6, 7, 10, 6, 2.2f, 1.1f).Ball(glow, 7, 14, 6, 3.6f, 4.4f, 3.6f);
+                v.Tube(stalk, 7, 9, 6, 3.4f, 14, 8, 1.2f, 0.7f).Tube(stalk, 7, 9, 6, 10.8f, 14, 8, 1.2f, 0.7f);
+                return v.Bake(new Vector2(8, 4));
             }
             case EntKind.Lamp:
             {
@@ -306,19 +378,46 @@ public static class Models
             }
             case EntKind.Portal:
             {
-                var v = new Voxels(48, 58, 14);
-                v.Box(Gun, 6, 50, 0, 42, 57, 12).Box(Steel, 9, 48, 1, 39, 51, 13);
-                for (int i = 0; i < 40; i++)
+                Vector2 h = RoomSim.PortalHalf, mid = h + new Vector2(8, 4);
+                var v = new Voxels((int)(h.X * 2) + 16, (int)(h.Y * 2) + 8, 22);
+                Ramp lit = frame == 0 ? Dark : Violet;
+                float foot = mid.Y + h.Y;
+                v.Box(Gun, 18, foot - 9, 0, mid.X * 2 - 18, foot, 18).Box(Steel, 26, foot - 14, 1, mid.X * 2 - 26, foot - 8, 19);
+                for (int i = 0; i < 96; i++)
                 {
-                    float a = i / 40f * MathF.Tau;
-                    v.Ball(i % 5 == 0 ? Brass : Steel, 24 + MathF.Cos(a) * 18, 28 + MathF.Sin(a) * 22, 6, 3.2f, 3.2f, 4);
+                    float a = i / 96f * MathF.Tau, dx = MathF.Cos(a), dy = MathF.Sin(a);
+                    v.Ball(i % 12 < 2 ? Brass : i % 4 == 0 ? Gun : Steel, mid.X + dx * 44, mid.Y - 3 + dy * 63, 8, 6.4f, 6.4f, 7);
                 }
-                for (int i = 0; i < 8; i++)
+                for (int i = 0; i < 12; i++)
                 {
-                    float a = (i + frame / 4f) / 8f * MathF.Tau;
-                    v.Ball(Violet, 24 + MathF.Cos(a) * 18, 28 + MathF.Sin(a) * 22, 10, 1.2f, 1.2f, 1.2f);
+                    float a = (i + 0.5f) / 12 * MathF.Tau, dx = MathF.Cos(a), dy = MathF.Sin(a);
+                    v.Tube(Rust, mid.X + dx * 40, mid.Y - 3 + dy * 58, 12, mid.X + dx * 50, mid.Y - 3 + dy * 70, 10, 2.4f, 1.6f);
+                    v.Ball(lit, mid.X + dx * 44, mid.Y - 3 + dy * 63, 16, 2.6f, 2.6f, 3);
                 }
-                return v.Bake(new Vector2(24, 33));
+                return v.Bake(mid);
+            }
+            case EntKind.Generator:
+            {
+                bool on = frame > 0;
+                Ramp core = on ? Violet : Dark;
+                var v = new Voxels(52, 42, 16);
+                v.Box(Gun, 2, 36, 0, 50, 41, 14).Box(Steel, 4, 33, 1, 48, 37, 13);
+                for (int s = 0; s < 2; s++)
+                {
+                    float x = 4 + s * 33;
+                    v.Box(Gun, x, 10, 1, x + 11, 34, 11).Box(Rust, x, 8, 1, x + 11, 11, 12);
+                    for (int i = 0; i < 4; i++)
+                        v.Box(on && (i + frame) % 3 == 0 ? Amber : Dark, x + 2, 14 + i * 5, 11, x + 9, 16 + i * 5, 12);
+                    v.Tube(Brass, x + 5.5f, 9, 6, 26, 3, 6, 1.6f);
+                }
+                v.Box(Steel, 18, 30, 2, 34, 34, 12).Box(Steel, 18, 5, 2, 34, 9, 12).Ball(core, 26, 19.5f, 7, 6.4f, 9.5f, 5);
+                for (int i = 0; i < 3; i++)
+                {
+                    float y = 13 + (i * 6 + (on ? (frame - 1) * 2 : 0)) % 17;
+                    v.Box(Brass, 18, y, 8, 34, y + 1.6f, 13);
+                }
+                v.Box(Red, 24, 34, 13, 28, 36, 15);
+                return v.Bake(new Vector2(26, 24));
             }
             case EntKind.Bank:
             {
@@ -383,6 +482,9 @@ public static class Models
                 v.Box(Gun, 3, 3, 2, 13, 13, 8).Box(new[] { Red, Amber, Cyan, White, Violet, Lime }[item % 6], 5.5f, 5.5f, 8, 10.5f, 10.5f, 9);
                 for (int i = 0; i < 3; i++) v.Box(Brass, 1, 4 + i * 3, 4, 15, 5.4f + i * 3, 6);
                 break;
+            case PickupKind.Ability when item >= (int)Ability.RedKey:
+                v.Box(Bone, 2, 4, 3, 14, 13, 6).Box(GateRamp((Ability)item), 2, 6, 6, 14, 8, 7).Box(Dark, 4, 9.5f, 6, 8, 11.5f, 7).Box(Brass, 10, 9.5f, 6, 12.5f, 11.5f, 7);
+                break;
             case PickupKind.Ability:
                 v.Ball(Steel, 8, 8, 5, 7, 7, 4).Ball(GateRamp((Ability)item), 8, 8, 8, 4.6f, 4.6f, 3).Ball(White, 6.8f, 6.8f, 11, 1.4f);
                 break;
@@ -400,7 +502,44 @@ public static class Models
         return v.Bake(new Vector2(8, 8));
     }
 
-    public static Ramp GateRamp(Ability a) => a switch { Ability.PhaseDash => Cyan, Ability.GravBoots => Violet, _ => Amber };
+    public static Ramp GateRamp(Ability a) => a switch
+    {
+        Ability.PhaseDash => Cyan, Ability.GravBoots or Ability.CorePower => Violet, Ability.ThermalShell => Amber,
+        Ability.RedKey => Red, Ability.GreenKey => Lime, _ => White,
+    };
+
+    public const int GearCell = 18;
+
+    /// Inventory picture of worn gear: one plate cut to the item's shape, with details that say what it does.
+    public static Sprite Gear(PickupKind kind, int sub)
+    {
+        string[] shape = ItemInfo.Shape(kind, sub);
+        const int c = GearCell;
+        int w = shape[0].Length, h = shape.Length;
+        var v = new Voxels(w * c, h * c, 14);
+        bool On(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && shape[y][x] == 'X';
+        Ramp body = kind == PickupKind.Ability ? Steel : (Module)sub switch { Module.Plating => Gun, Module.Vital => Cloth, Module.Servo => Rust, _ => Steel };
+        Ramp lit = kind == PickupKind.Ability ? GateRamp((Ability)sub) : new[] { Red, Amber, Cyan, White, Violet, Lime }[sub % 6];
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            if (!On(x, y)) continue;
+            float x0 = x * c + (On(x - 1, y) ? 0 : 3), x1 = (x + 1) * c - (On(x + 1, y) ? 0 : 3);
+            float y0 = y * c + (On(x, y - 1) ? 0 : 3), y1 = (y + 1) * c - (On(x, y + 1) ? 0 : 3);
+            float cx = (x + 0.5f) * c, cy = (y + 0.5f) * c;
+            v.Box(body, x0, y0, 1, x1, y1, 7);
+            if (kind == PickupKind.Ability && sub == (int)Ability.GravBoots)
+                v.Box(Dark, x0, cy - 5, 7, x1, cy - 2, 9).Box(lit, x0, y1 - 3, 7, x1, y1 - 1, 9);
+            else if (kind == PickupKind.Module && sub == (int)Module.Plating)
+                v.Ball(Steel, (x == 0 ? x1 : x0), cy, 5, 11, 7.5f, 6).Box(lit, x == 0 ? x0 + 2 : x1 - 4, cy - 1, 7, x == 0 ? x0 + 4 : x1 - 2, cy + 1, 10);
+            else if (kind == PickupKind.Module && sub == (int)Module.Servo)
+                v.Ball(Gun, cx, cy, 6, 5, 5, 5).Ball(lit, cx, cy, 10, 2).Tube(Brass, cx - 4, y0, 8, cx - 4, y1, 8, 1);
+            else if (kind == PickupKind.Module && sub == (int)Module.Overclock)
+                for (int i = 0; i < 4; i++) v.Box(i % 2 == 0 ? Brass : lit, x0 + 1, y0 + 1 + i * 3.6f, 6, x1 - 1, y0 + 3 + i * 3.6f, 10);
+            else v.Box(Dark, cx - 5, cy - 5, 7, cx + 5, cy + 5, 8).Ball(lit, cx, cy, 9, 3.4f, 3.4f, 3);
+        }
+        return v.Bake(new Vector2(w * c / 2f, h * c / 2f));
+    }
 
     public static Sprite Shot(ShotKind k)
     {
@@ -416,8 +555,14 @@ public static class Models
             case ShotKind.Orb: v.Ball(new Ramp(330, 0.9f, 0.55f, true), 8, 6, 4, 3).Ball(White, 8, 6, 6.5f, 1.5f); break;
             case ShotKind.IceShard: v.Tube(new Ramp(200, 0.6f, 0.75f, true), 4, 6, 4, 11, 6, 4, 1.3f, 0.5f); break;
             case ShotKind.Bolt: v.Tube(Red, 5, 6, 4, 11, 6, 4, 0.9f); break;
+            case ShotKind.Flame: v.Ball(Amber, 8, 6, 4, 2.6f).Ball(White, 8.5f, 6, 6, 1.3f); break;
+            case ShotKind.Grenade: v.Ball(Olive, 8, 6, 4, 3).Box(Brass, 7, 2, 3, 9, 4, 5); break;
+            case ShotKind.Swap: v.Ball(Violet, 8, 6, 4, 3).Ball(White, 8, 6, 6.5f, 1.4f); break;
+            case ShotKind.Disc: v.Ball(Lime, 8, 6, 4, 3.4f, 2, 3); break;
+            case ShotKind.WallSeed: v.Box(Cyan, 7, 2, 3, 9, 10, 5); break;
+            case ShotKind.Mine: v.Ball(Hazard, 8, 6, 4, 4, 2.4f, 4).Ball(Dark, 8, 5, 6, 2.2f, 1.6f, 2); break;
             default: v.Tube(Amber, 6, 6, 4, 10, 6, 4, 0.7f); break;
         }
-        return v.Bake(new Vector2(8, 6), k is ShotKind.Missile or ShotKind.Seeker or ShotKind.Bomb);
+        return v.Bake(new Vector2(8, 6), k is ShotKind.Missile or ShotKind.Seeker or ShotKind.Bomb or ShotKind.Grenade or ShotKind.Mine);
     }
 }

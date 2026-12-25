@@ -6,6 +6,8 @@ namespace Bounty;
 /// Any Godot MultiplayerPeer would fit behind ITransport; ENet covers direct IP connections.
 public sealed class ENetTransport : ITransport
 {
+    /// ENet reads a slow frame as congestion and then drops unreliable packets for seconds. Zero deceleration turns that off.
+    const int ThrottleMs = 1000, ThrottleMax = 32;
     readonly ENetMultiplayerPeer _peer = new();
     readonly Queue<NetEvent> _events = new();
     readonly HashSet<int> _live = new();
@@ -13,7 +15,12 @@ public sealed class ENetTransport : ITransport
 
     ENetTransport()
     {
-        _peer.PeerConnected += id => { _live.Add((int)id); _events.Enqueue(new NetEvent(NetEventKind.Connected, (int)id, Array.Empty<byte>())); };
+        _peer.PeerConnected += id =>
+        {
+            _live.Add((int)id);
+            _peer.GetPeer((int)id).ThrottleConfigure(ThrottleMs, ThrottleMax, 0);
+            _events.Enqueue(new NetEvent(NetEventKind.Connected, (int)id, Array.Empty<byte>()));
+        };
         _peer.PeerDisconnected += id => { _live.Remove((int)id); _events.Enqueue(new NetEvent(NetEventKind.Disconnected, (int)id, Array.Empty<byte>())); };
     }
 

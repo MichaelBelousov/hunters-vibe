@@ -32,7 +32,7 @@ public static class SpriteBank
     public static Pic Weapon(WeaponType w, float angle, float time, bool active)
     {
         int step = (int)MathF.Round(angle / MathF.Tau * WeaponAngles) & (WeaponAngles - 1);
-        int swing = w == WeaponType.Nunchuks && active ? (int)(time * 30) % 8 : 0;
+        int swing = w == WeaponType.Nunchuks && active ? (int)(time * 30) % 8 + 1 : 0;
         return Get((1, (int)w, step, swing), () => Models.Weapon(w, step * MathF.Tau / WeaponAngles, swing / 8f * MathF.Tau));
     }
 
@@ -47,6 +47,20 @@ public static class SpriteBank
     public static Pic Boss(bool open, int phase) => Get((5, open ? 1 : 0, open ? phase : 0, 0), () => Models.Boss(open, phase));
     public static Pic Pickup(PickupKind k, int item) => Get((6, (int)k, item, 0), () => Models.Pickup(k, item));
     public static Pic Shot(ShotKind k) => Get((7, (int)k, 0, 0), () => Models.Shot(k));
+
+    /// Trimmed picture for an inventory cell. One-handed guns lie diagonally to fit a single cell.
+    public static Pic Icon(PickupKind k, int item) => Get((8, (int)k, item, 0), () => ItemInfo.IsGear(k, item) ? Models.Gear(k, item)
+        : Trim(k != PickupKind.Weapon ? Models.Pickup(k, item) : Models.Weapon((WeaponType)item, WeaponInfo.Of((WeaponType)item).Hands == 1 ? -MathF.PI / 4 : 0)));
+
+    static Sprite Trim(Sprite s)
+    {
+        int x0 = s.W, y0 = s.H, x1 = 0, y1 = 0;
+        for (int y = 0; y < s.H; y++)
+        for (int x = 0; x < s.W; x++)
+            if (s.Px[(y * s.W + x) * 4 + 3] > 0) (x0, y0, x1, y1) = (Math.Min(x0, x), Math.Min(y0, y), Math.Max(x1, x), Math.Max(y1, y));
+        s.Pivot = new System.Numerics.Vector2((x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2);
+        return s;
+    }
 
     public static Color Col(Rgb c, float a = 1) => new(c.R / 255f, c.G / 255f, c.B / 255f, a);
 }

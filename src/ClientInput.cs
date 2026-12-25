@@ -11,22 +11,25 @@ public partial class ClientInput : Node
     {
         ("left", Btn.Left, Key.A, Key.Left), ("right", Btn.Right, Key.D, Key.Right), ("up", Btn.Up, Key.W, Key.Up),
         ("down", Btn.Down, Key.S, Key.Down), ("jump", Btn.Jump, Key.Space, Key.None), ("dash", Btn.Dash, Key.Shift, Key.None),
-        ("interact", Btn.Interact, Key.E, Key.None), ("detonate", Btn.Detonate, Key.F, Key.None),
+        ("interact", Btn.Interact, Key.E, Key.None), ("detonate", Btn.Detonate, Key.F, Key.None), ("heal", Btn.Heal, Key.H, Key.None),
         ("swap_left", Btn.SwapL, Key.Key1, Key.Q), ("swap_right", Btn.SwapR, Key.Key2, Key.R),
     };
 
-    static readonly (string Name, Key Key)[] UiKeys = { ("inventory", Key.Tab), ("map", Key.M), ("menu", Key.Escape) };
+    static readonly (string Name, Key Key, Key Alt)[] UiKeys = { ("inventory", Key.I, Key.Tab), ("map", Key.M, Key.None), ("menu", Key.Escape, Key.None), ("console", Key.Quoteleft, Key.None) };
 
     Btn _tapped;
     public Btn Held { get; private set; }
     public Vector2 Mouse { get; private set; } = new(300, 135);
+    /// While a text field has the keyboard only closing it still works.
+    public bool Typing { get; set; }
     public event Action<string>? UiPressed;
+    public event Action<int>? Scrolled;
 
     public static void InstallActions()
     {
         if (InputMap.HasAction("jump")) return;
         foreach (var (name, _, key, alt) in Keys) Bind(name, key, alt);
-        foreach (var (name, key) in UiKeys) Bind(name, key, Key.None);
+        foreach (var (name, key, alt) in UiKeys) Bind(name, key, alt);
         BindMouse("fire_left", MouseButton.Left);
         BindMouse("fire_right", MouseButton.Right);
     }
@@ -58,8 +61,9 @@ public partial class ClientInput : Node
     {
         if (e is InputEventMouseMotion m) Mouse = m.Position;
         if (Match(e, false) is { } b) Held &= ~b;
-        foreach (var (name, _) in UiKeys)
-            if (e.IsActionPressed(name))
+        if (Typing && e is InputEventKey { PhysicalKeycode: Key.Quoteleft }) GetViewport().SetInputAsHandled();
+        foreach (var (name, _, _) in UiKeys)
+            if (e.IsActionPressed(name) && (!Typing || name is "menu" or "console"))
             {
                 UiPressed?.Invoke(name);
                 GetViewport().SetInputAsHandled();
@@ -68,10 +72,15 @@ public partial class ClientInput : Node
 
     public override void _UnhandledInput(InputEvent e)
     {
+        if (Typing) return;
+        if (Wheel(e) is var turn && turn != 0) Scrolled?.Invoke(turn);
         if (Match(e, true) is not { } b) return;
         Held |= b;
         _tapped |= b;
     }
+
+    /// 1 for a notch toward the player, -1 away, 0 for anything else.
+    public static int Wheel(InputEvent e) => e is not InputEventMouseButton { Pressed: true } b ? 0 : b.ButtonIndex == MouseButton.WheelDown ? 1 : b.ButtonIndex == MouseButton.WheelUp ? -1 : 0;
 
     static Btn? Match(InputEvent e, bool down)
     {

@@ -47,7 +47,7 @@ public partial class Main : Node
     {
         _server = new ServerNode { Name = "Server" };
         AddChild(_server);
-        Error e = _server.Start(port, new ServerConfig { Seed = seed });
+        Error e = _server.Start(port, new ServerConfig { Seed = seed, Cheats = OS.IsDebugBuild() });
         error = e == Error.Ok ? "" : $"CANNOT LISTEN ON PORT {port}: {e}";
         if (e == Error.Ok) return true;
         _server.QueueFree();

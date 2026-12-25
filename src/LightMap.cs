@@ -23,6 +23,15 @@ public sealed class LightMap
         Tex = ImageTexture.CreateFromImage(_img);
     }
 
+    public float Pulse { get; set; } = -1;
+
+    /// Two-beat heartbeat that travels outward through living walls.
+    static float Beat(float phase)
+    {
+        float t = phase - MathF.Floor(phase);
+        return MathF.Exp(-MathF.Pow((t - 0.12f) / 0.05f, 2)) + 0.6f * MathF.Exp(-MathF.Pow((t - 0.3f) / 0.06f, 2));
+    }
+
     public void Begin()
     {
         for (int i = 0; i < _l.Length; i++)
@@ -32,6 +41,9 @@ public sealed class LightMap
             if (c.Fluid == Fluid.Lava) v = new Vector3(1.25f, 0.55f, 0.2f);
             if (c.Fire > 0) v = new Vector3(1.35f, 0.75f, 0.3f);
             if (c.Mat == Mat.Crystal) v = v.Max(new Vector3(0.42f, 0.2f, 0.5f));
+            if (c.Mat == Mat.Energy) v = new Vector3(0.45f, 1.1f, 1.25f);
+            if (Pulse >= 0 && c.Mat == Mat.Flesh)
+                v += new Vector3(0.42f, 0.13f, 0.17f) * Beat(Pulse * 0.55f - (i % _g.W + i / _g.W * 1.4f) * 0.012f);
             _l[i] = v;
         }
     }
@@ -87,6 +99,6 @@ public sealed class LightMap
     {
         Cell c = _g.Cells[i];
         if (c.Fluid == Fluid.Water) return 0.86f;
-        return !Mats.Has(c.Mat, MatFlags.Solid) || c.Mat == Mat.Glass ? 0.94f : c.Mat is Mat.Ice or Mat.Crystal ? 0.82f : 0.74f;
+        return !Mats.Has(c.Mat, MatFlags.Solid) || c.Mat is Mat.Glass or Mat.Energy ? 0.94f : c.Mat is Mat.Ice or Mat.Crystal ? 0.82f : 0.74f;
     }
 }

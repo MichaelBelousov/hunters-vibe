@@ -3,7 +3,7 @@ using Bounty.Core.Sim;
 
 namespace Bounty.Core.World;
 
-public enum SpawnKind : byte { Creature, Flora, Crate, Lamp, Terminal, Portal, Weapon, Module, Medkit, Ability, Boss }
+public enum SpawnKind : byte { Creature, Flora, Crate, Lamp, Terminal, Portal, Weapon, Module, Medkit, Ability, Boss, Generator }
 
 public readonly record struct Spawn(SpawnKind Kind, byte Sub, Vector2 Pos, bool Elite = false);
 
@@ -17,8 +17,9 @@ public sealed class RoomLayout
     public Vector2 Hub;
 }
 
-/// Fills in a room's tiles. A skeleton of corridors and shafts connects every door; decoration is laid over it and the
-/// result is checked with Reachability, retrying with fewer hazards when a door gets cut off.
+/// Fills in a room's tiles. Every cell gets a main floor joining its side doors and storeys above it: decks in bases,
+/// rock shelves or a mound in caves. Hills or ladders, depending on the biome, join each storey to the one below, and
+/// ladders run through every hatch. The result is checked with Reachability, retrying with fewer hazards when a door gets cut off.
 public sealed class RoomBuilder
 {
     public const int CellW = 64, CellH = 36, FloorRow = 27, DoorH = 5, ShaftL = 29, ShaftR = 34, Hub = 32;
@@ -30,8 +31,14 @@ public sealed class RoomBuilder
     readonly TileGrid _g;
     readonly RoomLayout _layout;
     readonly HashSet<int> _path = new();
+    readonly List<(int X, int Y0, int Y1)> _ladders = new();
+    readonly List<(int X, int Y)> _landings = new();
+    readonly List<(int X0, int X1)> _hills = new();
     readonly float _hazard;
     bool Built => _room.Theme == Theme.Base;
+    bool Alive => _room.Theme == Theme.Living;
+    /// Biomes whose shelves are reached over hills instead of by ladder.
+    bool Hilly => _room.Theme is Theme.Cavern or Theme.Fungal or Theme.Ice or Theme.Living;
 
     RoomBuilder(WorldMap map, RoomNode room, int attempt)
     {
@@ -52,6 +59,8 @@ public sealed class RoomBuilder
             if (i == Attempts - 1 || DoorsConnected(room, b._layout))
             {
                 b.Populate();
+                foreach (Exit e in room.Exits)
+                    if (e.Secret) SetPlug(b._g, room, e, Mat.Dirt);
                 b._g.ClearDirty();
                 return b._layout;
             }
@@ -74,6 +83,14 @@ public sealed class RoomBuilder
         };
     }
 
+    /// Fills or clears the breakable wall that hides a secret side door.
+    public static void SetPlug(TileGrid g, RoomNode room, Exit e, Mat m)
+    {
+        var (_, dy) = DoorTile(room, e);
+        for (int y = dy - DoorH + 1; y <= dy; y++)
+        for (int x = 0; x < 2; x++) g.SetMat(e.Side == Side.Left ? x : g.W - 1 - x, y, m);
+    }
+
     public static bool DoorsConnected(RoomNode room, RoomLayout layout)
     {
         foreach (Exit from in room.Exits)
@@ -92,13 +109,23 @@ public sealed class RoomBuilder
 
     void Run()
     {
-        if (Built) CarveBase(); else CarveCavern();
+        if (_room.Kind == RoomKind.Portal)
+        {
+            PortalHall();
+            StampLadders();
+            PlaceGates();
+            return;
+        }
+        if (Built) CarveBase();
+        else if (Alive) CarveVeins();
+        else CarveCavern();
         Border();
         for (int cy = 0; cy < _room.CH; cy++)
         for (int cx = 0; cx < _room.CW; cx++)
-            Skeleton(cx, cy);
+            Storeys(cx, cy);
         if (_room.Kind != RoomKind.Normal) Chamber();
         else Decorate();
+        StampLadders();
         PlaceGates();
     }
 
@@ -154,6 +181,21 @@ public sealed class RoomBuilder
         for (int i = 0; i < solid.Length; i++) _g.Cells[i].Mat = solid[i] ? Mat.Rock : Mat.Empty;
     }
 
+    /// Winding tubes of even width, following the contour lines of a noise field.
+    void CarveVeins()
+    {
+        ulong seed = _rng.Next();
+        for (int y = 0; y < _g.H; y++)
+        for (int x = 0; x < _g.W; x++)
+        {
+            bool edge = x < 3 || y < 3 || x >= _g.W - 3 || y >= _g.H - 4;
+            float a = Noise.Value(seed, x / 15f, y / 10f), dx = Noise.Value(seed, (x + 1) / 15f, y / 10f) - a, dy = Noise.Value(seed, x / 15f, (y + 1) / 10f) - a;
+            float width = 2.3f + 1.4f * Noise.Value(seed + 1, x / 9f, y / 9f);
+            bool tube = MathF.Abs(a - 0.5f) < width * MathF.Max(0.012f, MathF.Sqrt(dx * dx + dy * dy));
+            _g.Cells[_g.Idx(x, y)].Mat = edge || !tube ? Mat.Rock : Mat.Empty;
+        }
+    }
+
     void CarveBase()
     {
         Fill(0, 0, _g.W - 1, _g.H - 1, Mat.Hull);
@@ -162,57 +204,206 @@ public sealed class RoomBuilder
         {
             int ox = cx * CellW, oy = cy * CellH;
             Fill(ox + 2, oy + 4, ox + CellW - 3, oy + FloorRow - 1, Mat.Empty);
-            if (_room.Kind != RoomKind.Normal) continue;
-            foreach (int row in new[] { 19, 11 })
-            {
-                Fill(ox + 2, oy + row, ox + CellW - 3, oy + row + 1, Mat.Hull);
-                for (int i = 0, gaps = _rng.Range(2, 4); i < gaps; i++)
-                {
-                    int gx = ox + _rng.Range(5, CellW - 12);
-                    Fill(gx, oy + row, gx + 6, oy + row + 1, Mat.Empty);
-                    Fill(gx, oy + row, gx + 6, oy + row, Mat.Platform);
-                    Fill(gx + 1, oy + row + 4, gx + 4, oy + row + 4, Mat.Platform);
-                }
-            }
-            for (int i = 0; i < 4; i++)
-            {
-                int wx = ox + _rng.Range(8, CellW - 10), floor = _rng.Pick(new[] { 11, 19, FloorRow });
-                Mat m = _rng.Chance(0.35f) ? Mat.Glass : Mat.Hull;
-                int top = floor - 7 + (floor == 11 ? 1 : 0);
-                Fill(wx, oy + top, wx + 1, oy + (m == Mat.Glass ? floor - 1 : floor - 5), m);
-            }
+            if (cx + 1 < _room.CW && _rng.Chance(0.65f)) Fill(ox + CellW - 2, oy + 4, ox + CellW + 1, oy + FloorRow - 1, Mat.Empty);
         }
     }
 
-    void Skeleton(int cx, int cy)
+    /// Surface row of a storey for each column of a cell, or -1 where it is missing.
+    static int[] Missing() => Enumerable.Repeat(-1, CellW).ToArray();
+
+    void Storeys(int cx, int cy)
     {
         int ox = cx * CellW, oy = cy * CellH;
         bool left = Joined(cx, cy, Side.Left), right = Joined(cx, cy, Side.Right);
         bool up = Joined(cx, cy, Side.Up), down = Joined(cx, cy, Side.Down);
+        bool normal = _room.Kind == RoomKind.Normal;
+        bool mound = normal && !Built && up && _rng.Chance(0.25f);
+        int decks = !normal || mound ? 0 : Built ? _rng.Range(1, 3) : _rng.Chance(up ? 0.15f : 0.4f) ? 0 : _rng.Range(1, 3);
 
-        if (left) Corridor(ox, oy, 0, Hub, true);
-        if (right) Corridor(ox, oy, Hub, CellW - 1, false);
-        Corridor(ox, oy, Hub - 6, Hub + 6, false, true);
+        int[] floor = Missing();
+        if (mound)
+        {
+            Mound(ox, oy, left ? 0 : 12, right ? CellW - 1 : CellW - 13, floor);
+        }
+        else
+        {
+            if (left || decks > 0) Corridor(ox, oy, left ? 0 : 10, Hub, floor, decks > 0);
+            if (right || decks > 0) Corridor(ox, oy, Hub, right ? CellW - 1 : CellW - 11, floor, decks > 0);
+            Corridor(ox, oy, Hub - 6, Hub + 6, floor, false, true);
+            if (Built)
+                for (int x = 2; x < CellW - 2; x++) floor[x] = FloorRow;
+        }
 
+        var levels = new List<int[]>();
+        if (Hilly && decks > 0) Terraces(ox, oy, levels, floor, decks, up);
+        else
+            for (int i = 0; i < decks; i++) levels.Add(Deck(ox, oy, decks == 1 ? Built ? 15 : 13 : Built ? 11 + 8 * i : 8 + 8 * i));
+        levels.Add(floor);
+
+        if (cx == 0 && cy == 0) _layout.Hub = TilePos(Hub, Math.Min(floor[Hub], floor[Hub + 1]) - 1);
+        int from = Hub - 1;
+        for (int i = 0; i < decks && !Hilly; i++)
+        {
+            from = Descend(ox, oy, levels, i, from);
+            if (Built && _rng.Chance(0.4f)) Descend(ox, oy, levels, i, from);
+        }
         if (up)
         {
-            Shaft(ox, oy, 0, FloorRow - 1);
-            for (int r = 3, i = 0; r < FloorRow; r += 4, i++) Ledge(ox, oy + r, i % 2 == 0);
+            int[] under = levels.First(l => l[Hub - 1] >= 0 && l[Hub] >= 0);
+            int land = Math.Min(under[Hub - 1], under[Hub]);
+            Shaft(ox, oy, 0, land - 1);
+            _ladders.Add((ox + Hub - 1, oy, oy + land - 1));
         }
         if (down)
         {
-            Shaft(ox, oy, FloorRow, CellH - 1);
-            Fill(ox + ShaftL, oy + FloorRow, ox + ShaftR, oy + FloorRow, Mat.Platform);
-            Fill(ox + ShaftL, oy + CellH - 1, ox + ShaftR, oy + CellH - 1, Mat.Platform);
-            Ledge(ox, oy + 31, true);
+            Hatch(ox, oy, Math.Min(floor[Hub - 1], floor[Hub]));
+            if (cy + 1 < _room.CH && normal && !mound && _rng.Chance(0.7f)) Atrium(ox, oy, floor);
+        }
+        if (Built && normal) Partitions(ox, oy, levels);
+    }
+
+    /// Opens the slab between two stacked cells, leaving the upper floor as a bridge.
+    void Atrium(int ox, int oy, int[] floor)
+    {
+        int a = _rng.Range(6, 14), b = CellW - 1 - _rng.Range(6, 14);
+        ulong seed = _rng.Next();
+        for (int x = a; x <= b; x++)
+        {
+            int rough = Built ? 0 : (int)(Noise.Value(seed, x / 5f, 0) * 3);
+            Fill(ox + x, oy + (floor[x] < 0 ? FloorRow : floor[x]) + 2 + rough, ox + x, oy + CellH + 5 - rough, Mat.Empty);
         }
     }
 
-    void Ledge(int ox, int y, bool leftHalf)
+    /// Joins storey i to whatever lies under it, as far as possible from where the player came down.
+    int Descend(int ox, int oy, List<int[]> levels, int i, int from)
     {
-        int x = ox + ShaftL + (leftHalf ? 0 : 2);
-        Fill(x, y, x + 3, y, Mat.Platform);
-        for (int i = 0; i < 4; i++) _path.Add(_g.Idx(x + i, y));
+        var spots = new List<(int X, int Land)>();
+        for (int x = 4; x < CellW - 6; x++)
+        {
+            if (Math.Abs(x - Hub + 1) < 6 || !Enumerable.Range(x - 1, 4).All(c => levels[i][c] >= 0)) continue;
+            int[]? next = levels.Skip(i + 1).FirstOrDefault(l => l[x] >= 0 && l[x + 1] >= 0);
+            if (next != null) spots.Add((x, Math.Max(next[x], next[x + 1])));
+        }
+        if (spots.Count == 0) return from;
+        var far = spots.Where(s => Math.Abs(s.X - from) >= 14).ToList();
+        var (at, land) = far.Count > 0 ? _rng.Pick(far) : spots.MaxBy(s => Math.Abs(s.X - from));
+        int top = Math.Min(levels[i][at], levels[i][at + 1]);
+        for (int y = top; y < land; y++)
+        for (int x = at - 1; x <= at + 2; x++)
+        {
+            if (y > top + 2) Fill(ox + x, oy + y, ox + x, oy + y, Mat.Empty);
+            _path.Add(_g.Idx(ox + x, oy + y));
+        }
+        _ladders.Add((ox + at, oy + top, oy + land - 1));
+        return at;
+    }
+
+    /// A storey over all or one side of the cell. It either carries the whole upper door or stays clear of it.
+    int[] Deck(int ox, int oy, int row)
+    {
+        int lo = ox > 0 && _g.Open(ox, oy + row - 2) ? 0 : 2, hi = ox + CellW < _g.W && _g.Open(ox + CellW - 1, oy + row - 2) ? CellW - 1 : CellW - 3;
+        if (!Built) (lo, hi) = (Math.Max(lo, 4), Math.Min(hi, CellW - 5));
+        int a = lo, b = hi, shape = _rng.Range(0, 5);
+        if (shape is 1 or 2) b = _rng.Chance(0.5f) ? _rng.Range(16, 26) : _rng.Range(38, 50);
+        if (shape is 3 or 4) a = _rng.Chance(0.5f) ? _rng.Range(37, 47) : _rng.Range(13, 25);
+        return Shelf(ox, oy, row, a, b);
+    }
+
+    int[] Shelf(int ox, int oy, int row, int a, int b)
+    {
+        int[] rows = Missing();
+        ulong seed = _rng.Next();
+        for (int x = a; x <= b; x++)
+        {
+            int y = Built ? row : row + (int)MathF.Round((Noise.Value(seed, x / 9f, 0) - 0.5f) * 2);
+            int thick = Built ? 2 : 2 + (int)(Noise.Value(seed, x / 4f, 9) * 2);
+            rows[x] = y;
+            Fill(ox + x, oy + Math.Max(3, y - 5), ox + x, oy + y - 1, Mat.Empty);
+            Fill(ox + x, oy + y, ox + x, oy + y + thick - 1, Built ? Mat.Hull : Mat.Rock);
+            for (int k = 0; k < 4; k++) _path.Add(_g.Idx(ox + x, oy + y - k));
+        }
+        return rows;
+    }
+
+    /// Shelves growing from alternate sides, each reached by a jump from a hill that rises just past its open edge.
+    void Terraces(int ox, int oy, List<int[]> levels, int[] floor, int decks, bool up)
+    {
+        bool flip = _rng.Chance(0.5f);
+        int X(int x) => flip ? CellW - 1 - x : x;
+        int[] Grow(int row, int a, int b) => Shelf(ox, oy, row, Math.Min(X(a), X(b)), Math.Max(X(a), X(b)));
+        int edge = decks == 1 && !up ? _rng.Range(20, 44) : _rng.Range(36, decks == 1 ? 44 : 41);
+        levels.Add(Grow(decks == 1 ? 13 : 8, 4, edge));
+        if (decks == 1)
+        {
+            Hill(ox, oy, levels[0], floor, X(edge), X(edge + 4));
+            return;
+        }
+        int start = _rng.Range(15, 23);
+        levels.Add(Grow(16, start, CellW - 5));
+        Hill(ox, oy, levels[0], levels[1], X(edge), X(edge + 4));
+        Hill(ox, oy, levels[1], floor, X(start), X(start - 4));
+    }
+
+    /// Raises the lower storey at the peak to one jump beneath the upper one and slopes it down both ways.
+    void Hill(int ox, int oy, int[] upper, int[] lower, int edge, int peak)
+    {
+        int top = upper[edge];
+        _hills.Add((ox + peak - 14, ox + peak + 14));
+        for (int n = 0; n < 9; n++)
+        {
+            int x = edge + n * Math.Sign(edge - peak);
+            upper[x] = top;
+            Fill(ox + x, oy + top - 5, ox + x, oy + top - 1, Mat.Empty);
+            Fill(ox + x, oy + top, ox + x, oy + top + 1, Mat.Rock);
+        }
+        foreach (int dir in new[] { -1, 1 })
+            for (int d = dir < 0 ? 0 : 1; d < 24; d++)
+            {
+                int x = peak + dir * d, y = top + 4 + Math.Max(0, d - 1);
+                if (x < 4 || x > CellW - 5 || lower[x] < 0 || y >= lower[x]) break;
+                int clear = upper[x] >= 0 ? upper[x] + 2 : Math.Max(3, d <= 4 ? top - 5 : y - 6);
+                Fill(ox + x, oy + clear, ox + x, oy + y - 1, Mat.Empty);
+                Fill(ox + x, oy + y, ox + x, oy + lower[x] + 1, Mat.Rock);
+                for (int k = clear; k <= y; k++) _path.Add(_g.Idx(ox + x, oy + k));
+                lower[x] = y;
+            }
+    }
+
+    /// A stepped hill that carries the main floor up to a short ladder under the upper door.
+    void Mound(int ox, int oy, int x0, int x1, int[] floor)
+    {
+        int height = _rng.Range(10, 15);
+        float slope = _rng.Range(0.7f, 1f);
+        for (int x = x0; x <= x1; x++)
+        {
+            int y = FloorRow - (int)Math.Clamp(height - (MathF.Abs(x - Hub + 0.5f) - 4) * slope, 0, height);
+            floor[x] = y;
+            int head = x < 3 || x > CellW - 4 ? DoorH : DoorH + 2;
+            Fill(ox + x, oy + y - head, ox + x, oy + y - 1, Mat.Empty);
+            Fill(ox + x, oy + y, ox + x, oy + FloorRow + 1, x is 0 or CellW - 1 ? Mat.Bedrock : Mat.Rock);
+            for (int k = y - head; k <= y; k++) _path.Add(_g.Idx(ox + x, oy + k));
+        }
+    }
+
+    /// Hanging walls that split decks into rooms, some of them glazed. Doorways stay open below.
+    void Partitions(int ox, int oy, List<int[]> levels)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            int[] level = _rng.Pick(levels);
+            int x = _rng.Range(6, CellW - 8), row = level[x];
+            if (row < 0 || Math.Abs(x - Hub) < 6 || _ladders.Any(l => Math.Abs(l.X - ox - x) < 4)) continue;
+            int top = oy + row - 5;
+            for (int k = 0; k < 14 && !_g.Solid(ox + x, top - 1) && !_g.Solid(ox + x + 1, top - 1); k++) top--;
+            Fill(ox + x, top, ox + x + 1, oy + row - 5, _rng.Chance(0.4f) ? Mat.Glass : Mat.Hull);
+        }
+    }
+
+    void Hatch(int ox, int oy, int surface = FloorRow)
+    {
+        Shaft(ox, oy, FloorRow + 2, CellH - 1);
+        _ladders.Add((ox + Hub - 1, oy + surface, oy + CellH - 1));
+        _landings.Add((ox + Hub - 1, oy + surface - 1));
     }
 
     void Shaft(int ox, int oy, int y0, int y1)
@@ -225,17 +416,30 @@ public sealed class RoomBuilder
         }
     }
 
-    void Corridor(int ox, int oy, int x0, int x1, bool towardHub, bool flat = false)
+    void StampLadders()
     {
-        int amp = flat || Built ? 0 : _rng.Range(-5, 6);
+        foreach (var (x, y0, y1) in _ladders)
+        {
+            Fill(x, y0, x + 1, y1, Mat.Ladder);
+            for (int y = y1 + 1; y < Math.Min(_g.H, y1 + 8) && _g.At(x, y).Mat == Mat.Empty && _g.At(x + 1, y).Mat == Mat.Empty; y++) Fill(x, y, x + 1, y, Mat.Ladder);
+        }
+        // A missing rung above each hatch leaves its top free to stand on when another ladder comes down there.
+        foreach (var (x, y) in _landings) Fill(x, y, x + 1, y, Mat.Empty);
+    }
+
+    void Corridor(int ox, int oy, int x0, int x1, int[] floors, bool low, bool flat = false)
+    {
+        int amp = flat || Built ? 0 : low ? _rng.Range(0, 4) : _rng.Range(-5, 6);
         for (int x = x0; x <= x1; x++)
         {
             float t = (x - x0) / (float)(x1 - x0);
             float env = MathF.Sin(MathF.Min(1, MathF.Max(0, (t - 0.2f) / 0.55f)) * MathF.PI);
             int floor = FloorRow + (int)MathF.Round(amp * env);
-            int head = DoorH + (Built || x < 3 || x > CellW - 4 ? 0 : 1);
+            int head = DoorH + (Built || x < 3 || x > CellW - 4 ? 0 : Alive ? 2 + (int)MathF.Round(1.5f * MathF.Sin(x * 0.45f)) : 1);
+            floors[x] = floor;
             Fill(ox + x, oy + floor - head, ox + x, oy + floor - 1, Mat.Empty);
-            if (!_g.Solid(ox + x, oy + floor)) _g.SetMat(ox + x, oy + floor, Built || flat ? Mat.Hull : Mat.Rock);
+            for (int y = floor; y < floor + 2; y++)
+                if (!_g.Solid(ox + x, oy + y)) _g.SetMat(ox + x, oy + y, Built || flat ? Mat.Hull : Mat.Rock);
             if (x is 0 or CellW - 1) _g.SetMat(ox + x, oy + floor, Mat.Bedrock);
             for (int y = floor - head; y <= floor; y++) _path.Add(_g.Idx(ox + x, oy + y));
         }
@@ -251,9 +455,10 @@ public sealed class RoomBuilder
             int x = s == 0 ? 11 : CellW - 18;
             if (core)
             {
-                Fill(x, 23, x + 6, 23, Mat.Platform);
-                Fill(x - 1, 19, x + 4, 19, Mat.Platform);
-                Fill(x + 1, 15, x + 7, 15, Mat.Platform);
+                int wall = s == 0 ? 8 : CellW - 9, inward = s == 0 ? 1 : -1;
+                foreach (var (row, reach) in new[] { (22, 14), (15, 9) })
+                    Fill(Math.Min(wall, wall + inward * reach), row, Math.Max(wall, wall + inward * reach), row, Mat.Platform);
+                _ladders.Add((s == 0 ? 11 : CellW - 13, 15, FloorRow - 1));
                 int tank = s == 0 ? 20 : CellW - 26;
                 Fill(tank, 4, tank + 5, 8, Mat.Glass);
                 for (int y = 4; y <= 7; y++)
@@ -265,13 +470,59 @@ public sealed class RoomBuilder
             }
             else
             {
-                int step = s == 0 ? x + 7 : x - 4;
                 Fill(x, 20, x + 6, 20, Mat.Hull);
-                Fill(step, 23, step + 3, 23, Mat.Platform);
+                _ladders.Add((s == 0 ? x + 5 : x, 20, FloorRow - 1));
             }
         }
-        if (Joined(0, 0, Side.Up)) for (int r = 3, i = 0; r < FloorRow; r += 4, i++) Ledge(0, r, i % 2 == 0);
-        if (Joined(0, 0, Side.Down)) Fill(ShaftL, FloorRow, ShaftR, FloorRow, Mat.Platform);
+    }
+
+    public const int PortalX = PortalMid * TileGrid.Tile, PortalFoot = 60 * TileGrid.Tile;
+    const int PortalMid = WorldMap.PortalW * CellW / 2;
+
+    /// One vast dome around the portal: a stepped dais under it, and on both sides galleries at the
+    /// upper doors and two tiers of gantry facing it, joined by ladders.
+    void PortalHall()
+    {
+        const int floor = FloorRow + CellH, reach = 87, rise = 57, gallery = 45;
+        Fill(0, 0, _g.W - 1, _g.H - 1, Mat.Hull);
+        Border();
+        for (int x = PortalMid - reach; x < PortalMid + reach; x++)
+        {
+            float k = (x + 0.5f - PortalMid) / reach;
+            Fill(x, floor - (int)(rise * MathF.Sqrt(1 - k * k)), x, floor - 1, Mat.Empty);
+        }
+        for (int step = 0; step < 3; step++) Fill(PortalMid - 24 + step * 6, floor - 1 - step, PortalMid + 23 - step * 6, floor - 1 - step, Mat.Hull);
+        for (int side = 0; side < 2; side++)
+        {
+            int X(int x) => side == 0 ? x : _g.W - 1 - x;
+            void Span(int x0, int x1, int y0, int y1, Mat m) => Fill(Math.Min(X(x0), X(x1)), y0, Math.Max(X(x0), X(x1)), y1, m);
+            Span(2, gallery, FloorRow - DoorH, FloorRow - 1, Mat.Empty);
+            Span(2, gallery, FloorRow, FloorRow + 1, Mat.Hull);
+            Span(2, 14, floor - DoorH, floor - 1, Mat.Empty);
+            Span(38, 82, 45, 45, Mat.Platform);
+            Span(66, 84, 36, 36, Mat.Platform);
+            void Rungs(int x, int y0, int y1) => _ladders.Add((Math.Min(X(x), X(x + 1)), y0, y1));
+            Rungs(41, FloorRow, 44);
+            Rungs(71, 36, 44);
+            Rungs(59, 45, floor - 1);
+        }
+        foreach (Exit e in _room.Exits)
+        {
+            int ox = (e.CellX - _room.X) * CellW, oy = (e.CellY - _room.Y) * CellH;
+            if (e.Side is Side.Left or Side.Right)
+            {
+                int x = e.Side == Side.Left ? 0 : _g.W - 2;
+                Fill(x, oy + FloorRow - DoorH, x + 1, oy + FloorRow - 1, Mat.Empty);
+                Fill(x, oy + FloorRow, x + 1, oy + FloorRow, Mat.Bedrock);
+            }
+            else if (e.Side == Side.Up)
+            {
+                Shaft(ox, oy, 0, FloorRow - 1);
+                _ladders.Add((ox + Hub - 1, oy, oy + FloorRow - 1));
+            }
+            else Hatch(ox, oy);
+        }
+        _layout.Hub = TilePos(PortalMid - 9, floor - 4);
     }
 
     void PlaceGates()
@@ -281,8 +532,18 @@ public sealed class RoomBuilder
         {
             if (e.Gate == Ability.None) continue;
             var (dx, dy) = DoorTile(_room, e);
+            var (bx, by) = e.Beyond;
+            bool core = _room.Kind == RoomKind.Core || WorldMap.RingOf(bx, by) == WorldMap.RingCount;
+            if (e.Side is Side.Up or Side.Down)
+            {
+                float left = (dx - 1) * T, top = e.Side == Side.Up ? 0 : (dy - 1) * T;
+                _layout.Gates.Add(new Gate(e.Gate, left, top, left + (ShaftR - ShaftL + 1) * T, top + 2 * T));
+                continue;
+            }
             float x0 = e.Side == Side.Left ? 0 : (dx + 1) * T;
-            _layout.Gates.Add(new Gate(e.Gate, x0, (dy - DoorH + 1) * T, x0 + 2 * T, (dy + 1) * T));
+            var gate = new Gate(e.Gate, x0, (dy - DoorH + 1) * T, x0 + 2 * T, (dy + 1) * T);
+            _layout.Gates.Add(gate);
+            if (core) _layout.Gates.Add(gate with { Ability = Ability.CorePower });
         }
     }
 
@@ -317,6 +578,12 @@ public sealed class RoomBuilder
                 Blobs(Mat.Obsidian, 8 * area, 3);
                 Pits(2 * area, Fluid.Lava);
                 Pour(Fluid.Lava, 120 * area);
+                break;
+            case Theme.Living:
+                Pits(area, Fluid.Water);
+                Pour(Fluid.Water, 50 * area);
+                for (int i = 0; i < _g.Cells.Length; i++)
+                    if (_g.Cells[i].Mat is Mat.Rock or Mat.Hull) _g.Cells[i].Mat = Mat.Flesh;
                 break;
             case Theme.Base:
                 Tanks(area);
@@ -366,6 +633,7 @@ public sealed class RoomBuilder
         {
             int cx = _rng.Range(0, _room.CW) * CellW, cy = _rng.Range(0, _room.CH) * CellH;
             int x = cx + (_rng.Chance(0.5f) ? _rng.Range(9, 20) : _rng.Range(41, 52));
+            if (_ladders.Any(l => l.X >= x - 2 && l.X <= x + 5) || _hills.Any(h => x + 5 > h.X0 && x < h.X1)) continue;
             int w = _rng.Range(3, 5), depth = _rng.Range(3, 6), floor = -1;
             for (int y = cy + FloorRow - 7; y < cy + FloorRow + 7; y++)
                 if (!_g.Solid(x, y) && _g.Solid(x, y + 1) && _path.Contains(_g.Idx(x, y))) floor = y + 1;
@@ -403,7 +671,8 @@ public sealed class RoomBuilder
         {
             int x = _rng.Range(0, _room.CW) * CellW + (_rng.Chance(0.5f) ? _rng.Range(4, 20) : _rng.Range(40, 52));
             int y = _rng.Range(0, _room.CH) * CellH + 12;
-            bool clear = true;
+            for (int k = 0; k < 6 && Enumerable.Range(x, 8).All(c => !_g.Solid(c, y + 7)); k++) y++;
+            bool clear = Enumerable.Range(x, 8).All(c => _g.Solid(c, y + 7));
             for (int yy = y; yy < y + 7; yy++)
             for (int xx = x; xx < x + 8; xx++)
                 clear &= _g.At(xx, yy).Mat == Mat.Empty && !_path.Contains(_g.Idx(xx, yy));
@@ -428,15 +697,15 @@ public sealed class RoomBuilder
         switch (_room.Kind)
         {
             case RoomKind.Portal:
-                Add(SpawnKind.Portal, 0, 22, FloorRow - 1);
-                Add(SpawnKind.Terminal, 0, 42, FloorRow - 1);
-                _layout.Hub = TilePos(26, FloorRow - 1);
-                foreach (int x in new[] { 12, 24, 40, 52 }) Add(SpawnKind.Lamp, 0, x, 12);
-                if (_map.Start == _room)
-                {
-                    Add(SpawnKind.Weapon, (int)WeaponLoot.Starter(_rng), 47, 19);
-                    Add(SpawnKind.Crate, 0, 14, 19);
-                }
+                _layout.Spawns.Add(new Spawn(SpawnKind.Portal, 0, new Vector2(PortalX, PortalFoot)));
+                int low = FloorRow + CellH - 1;
+                Add(SpawnKind.Terminal, 0, PortalMid + 32, low);
+                foreach (int d in new[] { 26, 62 })
+                foreach (int s in new[] { -1, 1 }) Add(SpawnKind.Lamp, 0, PortalMid + s * d, d == 26 ? 49 : 30);
+                if (_map.Start != _room) break;
+                Add(SpawnKind.Weapon, (int)WeaponLoot.Starter(_rng), PortalMid - 32, low);
+                Add(SpawnKind.Crate, 0, PortalMid - 40, low);
+                Add(SpawnKind.Crate, 0, PortalMid + 42, low);
                 break;
             case RoomKind.Vault:
                 Add(SpawnKind.Ability, (int)_room.Reward, 14, 19);
@@ -445,11 +714,25 @@ public sealed class RoomBuilder
                 Species guard = _room.Ring switch { 0 => Species.Bulwark, 1 => Species.Stalker, _ => Species.Sentry };
                 Add(SpawnKind.Creature, (int)guard, 20, FloorRow - 1, true);
                 break;
+            case RoomKind.Security:
+                Add(SpawnKind.Ability, (int)_room.Reward, 49, 19);
+                Add(SpawnKind.Crate, 0, 14, 19);
+                Add(SpawnKind.Terminal, 0, 21, FloorRow - 1);
+                foreach (int x in new[] { 14, 49 }) Add(SpawnKind.Lamp, 0, x, 12);
+                for (int i = 0; i < 2 + _room.Ring; i++) Add(SpawnKind.Creature, (int)Species.Sentry, 40 + i * 5, FloorRow - 1);
+                break;
             case RoomKind.Cache:
                 Add(SpawnKind.Weapon, (int)WeaponLoot.Roll(_rng, 2), 14, 19);
                 Add(SpawnKind.Module, _rng.Range(0, (int)Module.Count), 49, 19);
                 Add(SpawnKind.Module, _rng.Range(0, (int)Module.Count), 24, FloorRow - 1);
                 Add(SpawnKind.Lamp, 0, 32, 12);
+                break;
+            case RoomKind.Generator:
+                Add(SpawnKind.Generator, 0, 21, FloorRow - 1);
+                Add(SpawnKind.Module, _rng.Range(0, (int)Module.Count), 49, 19);
+                Add(SpawnKind.Crate, 0, 14, 19);
+                Add(SpawnKind.Creature, (int)Species.Sentry, 46, FloorRow - 1);
+                foreach (int x in new[] { 32, 49 }) Add(SpawnKind.Lamp, 0, x, 12);
                 break;
             case RoomKind.Core:
                 Add(SpawnKind.Boss, 0, Hub, FloorRow - 1);
@@ -478,7 +761,7 @@ public sealed class RoomBuilder
             else if (Reachability.Standable(_g, x, y) && c.Fluid == Fluid.None && _g.Solid(x, y + 1)) ground.Add((x, y));
             else if (c.Fluid == Fluid.None && Reachability.Fits(_g, x, y + 1)) air.Add((x, y));
         }
-        if (ground.Count == 0) ground.Add(((int)(_layout.Hub.X / 8), FloorRow - 1));
+        if (ground.Count == 0) ground.Add(((int)(_layout.Hub.X / 8), (int)(_layout.Hub.Y / 8) - 1));
         if (air.Count == 0) air = ground;
 
         (Species S, float Weight)[] table = _room.Theme switch
@@ -488,6 +771,7 @@ public sealed class RoomBuilder
             Theme.Flooded => new[] { (Species.VoltJelly, 4f), (Species.Skitter, 2f), (Species.Bulwark, 2f) },
             Theme.Ice => new[] { (Species.Rimewing, 4f), (Species.Bulwark, 1.5f), (Species.Stalker, 1.5f), (Species.Mosshorn, 1f) },
             Theme.Magma => new[] { (Species.Emberback, 4f), (Species.Burrower, 2f), (Species.Stalker, 2f) },
+            Theme.Living => new[] { (Species.Phage, 5f), (Species.Burrower, 2f), (Species.Skitter, 1.5f) },
             _ => new[] { (Species.Sentry, 5f), (Species.Skitter, 1f), (Species.Stalker, 0.4f + _room.Ring) },
         };
         float total = table.Sum(t => t.Weight);
@@ -518,6 +802,7 @@ public sealed class RoomBuilder
             Theme.Ice => Flora.FrostLily,
             Theme.Magma => Flora.FireBulb,
             Theme.Base => Flora.ShardBloom,
+            Theme.Living => Flora.Bladder,
             _ => Flora.GlowCap,
         };
         for (int i = 0; i < (Built ? 2 : 7) * area; i++)

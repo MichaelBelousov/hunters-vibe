@@ -54,6 +54,12 @@ public partial class Hud : Control
         }
         Meter(new Vector2(8, 8), new Vector2(90, 6), _c.Hp / _c.MaxHp, _c.Hp < _c.MaxHp * 0.3f ? new Color(1, 0.3f, 0.25f) : new Color(0.35f, 0.85f, 0.5f));
         this.Text(new Vector2(103, 15), $"{MathF.Ceiling(_c.Hp)}", Ui.Ink);
+        if (_c.Breath < 0.999f && _c.Alive)
+        {
+            var at = new Vector2(195, 206);
+            Meter(at, new Vector2(90, 4), _c.Breath, _c.Breath < 0.3f ? Ui.Bad : new Color(0.45f, 0.8f, 1));
+            this.Text(new Vector2(240, 203), _c.Breath > 0 ? "BREATH" : "DROWNING", _c.Breath < 0.3f ? Ui.Bad : Ui.Ink, HorizontalAlignment.Center);
+        }
         for (int a = 1; a <= 3; a++)
         {
             bool have = PlayerMove.Has(_c.Abilities, (Ability)a);
@@ -63,17 +69,23 @@ public partial class Hud : Control
             DrawRect(new Rect2(at, new Vector2(8, 8)), new Color(col, have ? 1 : 0.35f), false);
         }
         bool two = _c.LeftWeapon != WeaponType.None && WeaponInfo.Of(_c.LeftWeapon).Hands == 2;
-        Hand(new Vector2(8, 242), _c.LeftWeapon, _c.LeftHand, _c.L, two ? "L+R" : "L");
-        if (!two) Hand(new Vector2(118, 242), _c.RightWeapon, _c.RightHand, _c.R, "R");
-        for (int i = 0; i < _c.Ingredients.Length; i++)
+        if (Enumerable.Range(0, Inventory.Layouts).Count(i => !_c.Bag.IsEmpty(i)) > 1)
+            for (int i = 0; i < Inventory.Layouts; i++)
+                this.Text(new Vector2(12 + i * 10, 238), $"{i + 1}", i == _c.Bag.Layout ? Ui.Gold : _c.Bag.IsEmpty(i) ? new Color(Ui.Dim, 0.35f) : Ui.Dim);
+        Hand(new Vector2(8, 242), _c.LeftWeapon, _c.LeftHand, _c.Bag.Hand(0), two ? "L+R" : "L");
+        if (!two) Hand(new Vector2(118, 242), _c.RightWeapon, _c.RightHand, _c.Bag.Hand(1), "R");
+        float kx = 44;
+        for (int a = (int)Ability.RedKey; a <= (int)Ability.WhiteKey; a++)
         {
-            Pic p = SpriteBank.Pickup(PickupKind.Ingredient, i);
-            var at = new Vector2(6 + i * 25, 31);
-            DrawTextureRect(p.Tex, new Rect2(at, new Vector2(16, 16)), false, new Color(1, 1, 1, _c.Ingredients[i] > 0 ? 1 : 0.3f));
-            if (_c.Ingredients[i] > 0) this.Text(at + new Vector2(14, 14), _c.Ingredients[i].ToString(), Ui.Ink);
+            if (!PlayerMove.Has(_c.Abilities, (Ability)a)) continue;
+            DrawTexture(SpriteBank.Pickup(PickupKind.Ability, a).Tex, new Vector2(kx, 15));
+            kx += 17;
         }
+        int kits = _c.Bag.Count(PickupKind.Medkit, 0);
+        DrawTexture(SpriteBank.Pickup(PickupKind.Medkit, 0).Tex, new Vector2(4, 28), new Color(1, 1, 1, kits > 0 ? 1 : 0.35f));
+        this.Text(new Vector2(22, 40), kits > 0 ? $"{kits} [H]" : "0", kits > 0 ? Ui.Ink : Ui.Dim);
 
-        if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), new Vector2(11, 7), false);
+        if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), false);
         this.Text(new Vector2(472, 70), $"RING {Math.Min(_c.Room.Ring + 1, 4)}/4", Ui.Dim, HorizontalAlignment.Right);
         RosterEntry host = _c.Roster.FirstOrDefault(r => r.Home == _c.Room.World);
         if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 80), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
@@ -99,9 +111,9 @@ public partial class Hud : Control
         if (BigMap)
         {
             DrawRect(new Rect2(Vector2.Zero, WorldView.View), new Color(0.02f, 0.02f, 0.05f, 0.88f));
-            DrawMap(new Rect2(20, 26, 440, 222), new Vector2(32, 16), true);
+            DrawMap(new Rect2(20, 26, 440, 222), true);
             this.Text(new Vector2(240, 18), "SURVEY MAP", Ui.Gold, HorizontalAlignment.Center);
-            this.Text(new Vector2(240, 262), "[M] CLOSE    P PORTAL   V VAULT   C CACHE   ? UNEXPLORED", Ui.Dim, HorizontalAlignment.Center);
+            this.Text(new Vector2(240, 262), "P PORTAL  G GENERATOR  S SECURITY  V VAULT  C CACHE  GOLD: UNTRIED DOOR", Ui.Dim, HorizontalAlignment.Center);
         }
         DrawCross();
     }
@@ -112,17 +124,18 @@ public partial class Hud : Control
         foreach (Vector2 d in new[] { Vector2.Right, Vector2.Left, Vector2.Up, Vector2.Down }) DrawLine(m + d * 3, m + d * 6, new Color(1, 0.9f, 0.6f, 0.9f));
     }
 
-    void Hand(Vector2 at, WeaponType w, HandView h, int index, string key)
+    void Hand(Vector2 at, WeaponType w, HandView h, Weapon? held, string key)
     {
-        DrawRect(new Rect2(at, new Vector2(104, 21)), new Color(0.03f, 0.03f, 0.06f, 0.75f));
+        DrawRect(new Rect2(at, new Vector2(104, 24)), new Color(0.03f, 0.03f, 0.06f, 0.75f));
         this.Text(at + new Vector2(4, 9), key, Ui.Dim);
-        int level = index < _c.Weapons.Count ? _c.Weapons[index].Level : 1;
+        int level = held?.Level ?? 1;
         WeaponInfo info = WeaponInfo.Of(w);
         this.Text(at + new Vector2(key.Length * 6 + 8, 9), info.Name + (level > 1 ? $"+{level - 1}" : ""), w == WeaponType.None ? Ui.Dim : Ui.Ink);
         var bar = at + new Vector2(4, 14);
-        if (w == WeaponType.Laser) Meter(bar, new Vector2(96, 3), h.Heat, h.Overheated ? Ui.Bad : new Color(1, 0.6f, 0.3f));
+        if (WeaponInfo.Heats(w)) Meter(bar, new Vector2(96, 3), h.Heat, h.Overheated ? Ui.Bad : WeaponInfo.Kind(w) == WeaponType.Laser ? new Color(1, 0.6f, 0.3f) : new Color(0.6f, 0.9f, 1));
         else if (info.Mag > 0 && h.Reload > 0) Meter(bar, new Vector2(96, 3), h.Reload, Ui.Dim);
         else if (info.Mag > 0) Meter(bar, new Vector2(96, 3), h.Mag / (float)info.Mag, Ui.Gold);
+        if (held != null && info.Life > 0) Ui.Wear(this, bar + new Vector2(0, 5), 96, held.Condition);
     }
 
     void Prompt()
@@ -133,9 +146,8 @@ public partial class Hud : Control
         var self = _c.Move.Pos;
         foreach (Ghost g in _c.Room!.Ghosts.Values)
         {
-            bool usable = g.Kind is EntKind.Portal or EntKind.Terminal || g.Kind == EntKind.Pickup && (PickupKind)g.Sub is PickupKind.Weapon or PickupKind.Ability && g.Kind == EntKind.Pickup;
-            if (!usable) continue;
-            float d = MathF.Max(0, System.Numerics.Vector2.Distance(g.Pos, self) - (g.Kind == EntKind.Portal ? 14 : 0));
+            if (!RoomSim.IsUsable(g.Kind, g.Sub) || WorldView.Owned(_c, g)) continue;
+            float d = RoomSim.UseDistance(g.Kind, g.Pos, self);
             if (d < bd) (best, bd) = (g, d);
         }
         string? text = null, sub = null;
@@ -143,10 +155,18 @@ public partial class Hud : Control
         {
             text = best.Kind switch
             {
-                EntKind.Portal => "[E] PORTAL",
+                EntKind.Portal => (PortalState)best.Sub switch
+                {
+                    PortalState.Open => "[E] ENTER PORTAL",
+                    PortalState.Searching => "PORTAL SEARCHING FOR ANOTHER WORLD",
+                    _ => "PORTAL HAS NO POWER",
+                },
+                EntKind.Generator => best.Sub == 0 ? "[E] START GENERATOR" : "GENERATOR RUNNING",
                 EntKind.Terminal => "[E] READ SURVEY",
                 _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"[E] {WeaponInfo.Of((WeaponType)best.A).Name}" : $"[E] {AbilityInfo.Name((Ability)best.A)}",
             };
+            if (best.Kind == EntKind.Portal && (PortalState)best.Sub == PortalState.Off) sub = "FIND THE GENERATOR ROOM";
+            if (best.Kind == EntKind.Generator && best.Sub == 0) sub = "OPENS THE CORE DOOR AND YOUR PORTALS. HUNTERS CAN COME THROUGH";
             if (best.Kind == EntKind.Pickup && (PickupKind)best.Sub == PickupKind.Weapon)
             {
                 WeaponInfo w = WeaponInfo.Of((WeaponType)best.A);
@@ -155,7 +175,12 @@ public partial class Hud : Control
         }
         foreach (Gate g in _c.Room.Gates)
             if (GateFilter.Overlaps(g, self, new System.Numerics.Vector2(26, 20)) && !PlayerMove.Has(_c.Abilities, g.Ability))
-                (text, sub) = ($"SEALED: NEEDS {AbilityInfo.Name(g.Ability)}", null);
+            {
+                bool key = ItemInfo.IsKey(PickupKind.Ability, (int)g.Ability);
+                text = $"{(key ? "LOCKED" : "SEALED")}: NEEDS {AbilityInfo.Name(g.Ability)}";
+                if (g.Ability == Ability.CorePower) text = "CORE DOOR LOCKED: NO POWER";
+                sub = g.Ability == Ability.CorePower ? "START THE GENERATOR, FAR AROUND THE OUTER RING" : _c.Bag.Carries(PickupKind.Ability, (int)g.Ability) ? "IT IS IN YOUR PACK. WEAR IT" : null;
+            }
         if (text != null) this.Text(new Vector2(240, 218), text, Ui.Ink, HorizontalAlignment.Center);
         if (sub != null) this.Text(new Vector2(240, 228), sub, Ui.Dim, HorizontalAlignment.Center);
     }
@@ -172,47 +197,57 @@ public partial class Hud : Control
     static Color RoomColor(RoomView r) => r.Kind switch
     {
         RoomKind.Portal => new Color(0.5f, 0.32f, 0.8f),
+        RoomKind.Security => new Color(0.6f, 0.3f, 0.4f),
+        RoomKind.Generator => new Color(0.25f, 0.55f, 0.6f),
         RoomKind.Vault => new Color(0.75f, 0.6f, 0.2f),
         RoomKind.Cache => new Color(0.65f, 0.4f, 0.25f),
         RoomKind.Core => new Color(0.85f, 0.25f, 0.22f),
         _ => SpriteBank.Col(new Ramp(TerrainPainter.RockHue(r.Theme), r.Theme == RoomTheme.Base ? 0.1f : 0.35f, 0.42f).C[2]),
     };
 
-    void DrawMap(Rect2 area, Vector2 cell, bool big)
+    void DrawMap(Rect2 area, bool big)
     {
         DrawRect(area, new Color(0.03f, 0.03f, 0.06f, big ? 0.6f : 0.75f));
         if (!_c.Maps.TryGetValue(_c.Room!.World, out var rooms) || !rooms.TryGetValue(_c.Room.Id, out RoomView? here)) return;
         var self = _c.Move.Pos;
         var cellPos = new Vector2(here.X + self.X / 512, here.Y + self.Y / 288);
-        Vector2 mid = area.GetCenter(), origin = (mid - (big ? Vector2.One * 0.5f : cellPos) * cell).Round();
+        Vector2 cell = new(11, 7), focus = cellPos;
+        if (big)
+        {
+            var lo = new Vector2(rooms.Values.Min(r => r.X), rooms.Values.Min(r => r.Y));
+            var hi = new Vector2(rooms.Values.Max(r => r.X + r.CW), rooms.Values.Max(r => r.Y + r.CH));
+            float unit = MathF.Floor(Math.Clamp(MathF.Min(area.Size.X / (hi.X - lo.X + 1) / 2, area.Size.Y / (hi.Y - lo.Y + 1)), 6, 16));
+            (cell, focus) = (new Vector2(unit * 2, unit), (lo + hi) / 2);
+        }
+        Vector2 origin = (area.GetCenter() - focus * cell).Round();
         foreach (RoomView r in rooms.Values)
         {
-            var rect = new Rect2(origin + new Vector2(r.X, r.Y) * cell + Vector2.One, new Vector2(r.CW, r.CH) * cell - new Vector2(2, 2));
-            if (!area.Encloses(rect)) continue;
+            var rect = new Rect2(origin + new Vector2(r.X, r.Y) * cell + Vector2.One, new Vector2(r.CW, r.CH) * cell - new Vector2(2, 2)).Intersection(area);
+            if (!rect.HasArea()) continue;
             Color c = RoomColor(r);
-            if (r.Seen) DrawRect(rect, r.Id == here.Id ? c.Lightened(0.25f) : c);
-            else DrawRect(rect.Grow(-0.5f), new Color(0.3f, 0.32f, 0.4f), false, 1);
-            if (big)
+            DrawRect(rect, r.Id == here.Id ? c.Lightened(0.25f) : c);
+            string mark = r.Kind switch
             {
-                string mark = !r.Seen ? "?" : r.Kind switch { RoomKind.Portal => "P", RoomKind.Vault => "V", RoomKind.Cache => "C", RoomKind.Core => "!", _ => "" };
-                this.Text(rect.GetCenter() + new Vector2(0, 4), mark, r.Seen ? Colors.White : Ui.Dim, HorizontalAlignment.Center);
-            }
+                RoomKind.Portal => "P", RoomKind.Vault => "V", RoomKind.Generator => "G", RoomKind.Security => "S", RoomKind.Cache => "C", RoomKind.Core => "!", _ => "",
+            };
+            if (big) this.Text(rect.GetCenter() + new Vector2(0, 4), mark, Colors.White, HorizontalAlignment.Center);
         }
         foreach (RoomView r in rooms.Values)
             foreach (ExitView e in r.Exits)
             {
                 Vector2 c = origin + (new Vector2(e.X, e.Y) + new Vector2(0.5f, 0.5f)) * cell;
+                bool side = e.Side is Side.Left or Side.Right;
                 c += e.Side switch { Side.Left => new Vector2(-cell.X / 2, 0), Side.Right => new Vector2(cell.X / 2, 0), Side.Up => new Vector2(0, -cell.Y / 2), _ => new Vector2(0, cell.Y / 2) };
-                if (!area.HasPoint(c)) continue;
-                Color col = e.Gate == Ability.None ? new Color(0.75f, 0.78f, 0.85f) : SpriteBank.Col(Models.GateRamp(e.Gate).C[4]);
-                float s = big ? 4 : 2;
-                DrawRect(new Rect2((c - new Vector2(s, s) / 2).Round(), new Vector2(s, s)), col);
+                if (!area.Grow(-1).HasPoint(c)) continue;
+                Color col = e.Gate != Ability.None ? SpriteBank.Col(Models.GateRamp(e.Gate).C[4]) : e.Used ? new Color(0.6f, 0.64f, 0.72f) : Ui.Gold;
+                Vector2 size = (side ? new Vector2(2, 3) : new Vector2(3, 2)) * (big && cell.Y > 9 ? 2 : 1);
+                DrawRect(new Rect2((c - size / 2).Round(), size), col);
             }
         if (_c.Markers.TryGetValue(_c.Room.World, out var marks))
-            foreach (var (x, y, vault) in marks)
+            foreach (var (x, y, kind) in marks)
             {
                 Vector2 c = origin + (new Vector2(x, y) + new Vector2(0.5f, 0.5f)) * cell;
-                if (area.HasPoint(c)) DrawRect(new Rect2((c - cell * 0.3f).Round(), (cell * 0.6f).Round()), vault ? Ui.Gold : new Color(0.75f, 0.5f, 1), false);
+                if (area.Grow(-3).HasPoint(c)) DrawColoredPolygon(new[] { c + Vector2.Up * 3, c + Vector2.Right * 3, c + Vector2.Down * 3, c + Vector2.Left * 3 }, kind switch { RoomKind.Vault => Ui.Gold, _ => new Color(0.75f, 0.5f, 1) });
             }
         Vector2 me = (origin + cellPos * cell).Round();
         if (_time % 0.8f < 0.55f) DrawRect(new Rect2(me - Vector2.One, new Vector2(3, 3)), Colors.White);

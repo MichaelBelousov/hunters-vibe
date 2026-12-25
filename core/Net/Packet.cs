@@ -71,8 +71,8 @@ public sealed class PacketReader
 
 public sealed class PacketException : Exception { }
 
-public enum Op : byte { Welcome, Refused, Room, Tiles, Snap, Inventory, Map, Marker, Roster, Toast, Portals, Victory, Died, NewRun }
-public enum Ask : byte { Hello, Input, Equip, Craft, Travel, Discard }
+public enum Op : byte { Welcome, Refused, Room, Tiles, Snap, Inventory, Map, Marker, Roster, Toast, Victory, Died, NewRun }
+public enum Ask : byte { Hello, Input, Move, Craft, Discard, Use, Layout, Scroll, Spawn }
 
 public enum NetEventKind { Connected, Disconnected, Data }
 public readonly record struct NetEvent(NetEventKind Kind, int Peer, byte[] Data);
@@ -87,7 +87,7 @@ public interface ITransport
 
 public static class Protocol
 {
-    public const int Version = 2;
+    public const int Version = 11;
     public const int DefaultPort = 27015;
     public const int ServerPeer = 1;
     public const int InputRedundancy = 4;

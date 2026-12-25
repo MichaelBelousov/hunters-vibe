@@ -98,7 +98,7 @@ public sealed partial class RoomSim
 
     public ShotEnt Shoot(Ent owner, ShotKind k, Vector2 at, Vector2 vel, float dmg, DamageType type, float life = 2, float gravity = 0)
     {
-        float h = k switch { ShotKind.Bomb or ShotKind.Napalm => 3, ShotKind.Missile or ShotKind.Seeker or ShotKind.Orb => 2.5f, _ => 1 };
+        float h = k switch { ShotKind.Bomb or ShotKind.Napalm or ShotKind.Grenade or ShotKind.Mine or ShotKind.Swap or ShotKind.Flame => 3, ShotKind.Missile or ShotKind.Seeker or ShotKind.Orb or ShotKind.Disc => 2.5f, _ => 1 };
         return Add(new ShotEnt
         {
             Kind = EntKind.Shot, Sub = (byte)k, Pos = at, Vel = vel, Half = new Vector2(h, h), Owner = owner, Damage = dmg, Type = type,
@@ -109,6 +109,11 @@ public sealed partial class RoomSim
     void Fly(ShotEnt s)
     {
         s.Life -= Dt;
+        if (s.Fuse >= 0 && (s.Fuse -= Dt) <= 0 || MineTripped(s))
+        {
+            Detonate(s, false);
+            return;
+        }
         if (s.Stuck)
         {
             if (Grid.Solid((int)(s.Pos.X / T), (int)((s.Pos.Y + 5) / T)) || Body.Overlaps(Grid, s.Pos, s.Half + new Vector2(1.5f))) return;
@@ -118,7 +123,9 @@ public sealed partial class RoomSim
         {
             if (s.Shot is ShotKind.Missile or ShotKind.Seeker) Explode(s.Pos, 24, s.Damage, s.Owner ?? s);
             if (s.Shot == ShotKind.Napalm) SplashNapalm(s);
-            if (s.Shot != ShotKind.Bomb) s.Dead = true;
+            if (s.Shot == ShotKind.Grenade) Detonate(s, false);
+            if (s.Shot == ShotKind.WallSeed) RaiseWall(s, s.Pos, Vector2.Zero);
+            if (s.Shot is not (ShotKind.Bomb or ShotKind.Mine)) s.Dead = true;
             else s.Life = 1;
             return;
         }
@@ -126,7 +133,7 @@ public sealed partial class RoomSim
 
         Cell cell = Body.CellAt(Grid, s.Pos);
         bool wet = cell.Fluid == Fluid.Water;
-        if (wet && s.Shot == ShotKind.Napalm)
+        if (wet && s.Shot is ShotKind.Napalm or ShotKind.Flame && wet)
         {
             Emit(FxKind.Steam, s.Pos);
             s.Dead = true;
@@ -138,19 +145,24 @@ public sealed partial class RoomSim
             s.Dead = true;
             return;
         }
-        if (cell.Fluid == Fluid.Lava && s.Shot == ShotKind.Bomb)
+        if (cell.Fluid == Fluid.Lava && Ordnance(s))
         {
             Detonate(s, false);
             return;
         }
+        if (s.Shot == ShotKind.Grenade && (cell.Fire > 0 || Body.CellAt(Grid, s.Pos + new Vector2(0, 5)).Fire > 0))
+        {
+            Detonate(s, false, true);
+            return;
+        }
         s.Vel.Y += s.Gravity * Dt;
-        if (wet) s.Vel *= s.Shot is ShotKind.Bullet or ShotKind.Pellet ? 0.93f : 0.98f;
+        if (wet) s.Vel *= s.Shot is ShotKind.Bullet or ShotKind.Pellet or ShotKind.Disc ? 0.93f : 0.98f;
         s.Angle = MathF.Atan2(s.Vel.Y, s.Vel.X);
 
         float dist = s.Vel.Length() * Dt;
         if (dist < 0.001f) return;
         Vector2 dir = Vector2.Normalize(s.Vel);
-        TraceHit hit = Trace(s.Pos, dir, dist, e => Shootable(e, s.Owner) && !(s.Shot == ShotKind.Bomb) || HitsOrdnance(s, e), s.Half.X);
+        TraceHit hit = Trace(s.Pos, dir, dist, e => Shootable(e, s.Owner) && !(s.Shot is ShotKind.Bomb or ShotKind.Mine || (s.Shot == ShotKind.Grenade && s.Alt)) || HitsOrdnance(s, e) || LightsGrenade(s, e), s.Half.X);
         if (hit.Ent == null && !hit.Tile)
         {
             s.Pos += dir * dist;
@@ -161,15 +173,24 @@ public sealed partial class RoomSim
     }
 
     static bool HitsOrdnance(ShotEnt s, Ent e) =>
-        s.Shot is ShotKind.Bullet or ShotKind.Pellet or ShotKind.Bolt or ShotKind.Orb && !e.Dead &&
-        e is ShotEnt { Shot: ShotKind.Bomb or ShotKind.Missile or ShotKind.Seeker } o && (o.Owner != s.Owner || o.Shot == ShotKind.Bomb);
+        s.Shot is ShotKind.Bullet or ShotKind.Pellet or ShotKind.Bolt or ShotKind.Orb or ShotKind.Disc or ShotKind.Swap or ShotKind.Flame or ShotKind.Ember &&
+        !e.Dead && e is ShotEnt o && (Ordnance(o) || (o.Shot is ShotKind.Missile or ShotKind.Seeker && o.Owner != s.Owner));
+
+    static bool LightsGrenade(ShotEnt s, Ent e) => s.Shot == ShotKind.Napalm && e is ShotEnt { Dead: false, Shot: ShotKind.Grenade };
 
     void Impact(ShotEnt s, TraceHit hit, Vector2 dir)
     {
         s.Pos = hit.Pos;
+        if (s.Shot == ShotKind.Swap && hit.Ent != null && s.Owner is PlayerEnt swapper)
+        {
+            s.Dead = true;
+            if (hit.Ent is not ShotEnt) Hurt(hit.Ent, s.Damage, s.Type, swapper, Vector2.Zero);
+            SwapPlaces(swapper, hit.Ent, s.Alt ? 1 : 0.35f);
+            return;
+        }
         if (hit.Ent is ShotEnt ordnance)
         {
-            Detonate(ordnance, false);
+            Detonate(ordnance, false, s.Type == DamageType.Fire);
             s.Dead = true;
             return;
         }
@@ -183,7 +204,23 @@ public sealed partial class RoomSim
                 s.Pos -= dir * 2;
                 SplashNapalm(s);
                 return;
-            case ShotKind.Bomb:
+            case ShotKind.Grenade:
+                BounceGrenade(s, hit, dir);
+                return;
+            case ShotKind.Disc when hit.Ent == null:
+                BounceDisc(s, hit);
+                return;
+            case ShotKind.WallSeed:
+                s.Dead = true;
+                RaiseWall(s, s.Pos - dir * 3, hit.Ent == null ? hit.Normal : -dir);
+                return;
+            case ShotKind.Flame when hit.Ent == null:
+                s.Dead = true;
+                Cells.Melt(hit.X, hit.Y);
+                Cells.Ignite(hit.X, hit.Y, 90);
+                Cells.Ignite((int)((s.Pos.X - dir.X * 3) / T), (int)((s.Pos.Y - dir.Y * 3) / T), 50);
+                return;
+            case ShotKind.Bomb or ShotKind.Mine:
                 s.Stuck = true;
                 s.Vel = Vector2.Zero;
                 s.Pos -= dir * 2;
@@ -197,6 +234,7 @@ public sealed partial class RoomSim
         {
             if (hit.Ent is CreatureEnt { Species: Species.Bulwark } or not CreatureEnt) Emit(FxKind.Spark, s.Pos);
             else Emit(FxKind.Blood, s.Pos, dir);
+            if (s.Bounces >= 3) Announce(Combo.Carom, hit.Ent.Pos);
             Hurt(hit.Ent, s.Damage, s.Type, s.Owner, dir * MathF.Min(60, s.Damage * 5));
             if (s.Type == DamageType.Fire) hit.Ent.Burn = MathF.Max(hit.Ent.Burn, 1.5f);
             return;
@@ -208,7 +246,7 @@ public sealed partial class RoomSim
     void ChipTile(int x, int y, float dmg, DamageType type)
     {
         Mat m = Grid.At(x, y).Mat;
-        float k = m is Mat.Glass or Mat.Moss ? 1 : m is Mat.Dirt or Mat.Ice ? 0.5f : 0.12f;
+        float k = m is Mat.Glass or Mat.Moss ? 1 : m is Mat.Dirt or Mat.Ice or Mat.Flesh ? 0.5f : 0.12f;
         if (Grid.Damage(x, y, dmg * k)) Emit(FxKind.Shatter, new Vector2((x + 0.5f) * T, (y + 0.5f) * T), default, (int)m);
         if (type == DamageType.Fire) Cells.Ignite(x, y, 90);
     }
@@ -249,6 +287,8 @@ public sealed partial class RoomSim
         Emit(FxKind.Fireball, s.Pos, new Vector2(22, 0));
         SpreadFire(s.Pos, s.Alt ? 40 : 30, 230);
         foreach (Ent e in Ents.ToArray())
+            if (e is ShotEnt { Shot: ShotKind.Grenade } g && Vector2.Distance(g.Pos, s.Pos) < 30) Detonate(g, false, true);
+        foreach (Ent e in Ents.ToArray())
             if (Shootable(e, s.Owner) && Vector2.Distance(e.Pos, s.Pos) < 30)
             {
                 Hurt(e, s.Damage, DamageType.Fire, s.Owner, Vector2.Zero);
@@ -263,12 +303,12 @@ public sealed partial class RoomSim
         else if (Grid.At(x, y).Mat == Mat.Ice) Cells.Melt(x, y);
     });
 
-    public void Detonate(ShotEnt s, bool overcharged)
+    public void Detonate(ShotEnt s, bool overcharged, bool fiery = false)
     {
         if (s.Dead) return;
         s.Dead = true;
-        bool bomb = s.Shot == ShotKind.Bomb;
-        Explode(s.Pos, (bomb ? 48 : 24) * (overcharged ? 1.4f : 1), s.Damage * (overcharged ? 1.3f : 1), s.Owner ?? s);
+        if (overcharged || fiery) Announce(overcharged ? Combo.Overcharge : Combo.CookOff, s.Pos);
+        Explode(s.Pos, (Ordnance(s) ? 48 : 24) * (overcharged ? 1.4f : 1), s.Damage * (overcharged ? 1.3f : 1), s.Owner ?? s, fiery);
         if (overcharged) Arcs(s.Pos, 90, 14, s.Owner, 4, null);
     }
 
@@ -296,9 +336,9 @@ public sealed partial class RoomSim
             float d = MathF.Max(0, Vector2.Distance(e.Pos, at) - e.Half.X);
             if (d > radius) continue;
             float fall = 1 - 0.65f * d / radius;
-            if (e is ShotEnt { Shot: ShotKind.Bomb or ShotKind.Missile } o)
+            if (e is ShotEnt o)
             {
-                Detonate(o, false);
+                if (Ordnance(o) || o.Shot == ShotKind.Missile) Detonate(o, false);
                 continue;
             }
             Vector2 away = e.Pos - at + new Vector2(0, -6);
@@ -323,7 +363,7 @@ public sealed partial class RoomSim
                 float best = range;
                 foreach (Ent e in Ents)
                 {
-                    bool ordnance = e is ShotEnt { Shot: ShotKind.Bomb };
+                    bool ordnance = Ordnance(e) && !e.Dead;
                     if (struck.Contains(e) || (!ordnance && !Shootable(e, owner))) continue;
                     float d = Vector2.Distance(e.Pos, at) * (e.Wet > 0 ? 0.6f : 1);
                     if (d >= best || !Sees(at, e.Pos)) continue;
@@ -355,6 +395,13 @@ public sealed partial class RoomSim
         for (int dx = -1; dx <= 1; dx++)
             if (cells.Count == 0) Cells.Conduct(cx + dx, cy + dy, 700, 7, cells);
         if (cells.Count == 0) return;
+        foreach (int i in cells)
+        {
+            if (Grid.Cells[i].Mat != Mat.Energy) continue;
+            Announce(Combo.LiveWall, new Vector2(i % Grid.W * T, i / Grid.W * T));
+            dmg *= 2;
+            break;
+        }
         int k = 0;
         foreach (int i in cells)
             if (k++ % 9 == 0)
@@ -368,6 +415,8 @@ public sealed partial class RoomSim
             bool touches = false;
             for (float y = e.Pos.Y - e.Half.Y; y <= e.Pos.Y + e.Half.Y + 5 && !touches; y += 4)
                 touches = cells.Contains(Grid.Idx(Math.Clamp((int)(e.Pos.X / T), 0, Grid.W - 1), Math.Clamp((int)(y / T), 0, Grid.H - 1)));
+            foreach (int i in cells)
+                touches |= Grid.Cells[i].Mat == Mat.Energy && e.Overlaps(new Vector2((i % Grid.W + 0.5f) * T, (i / Grid.W + 0.5f) * T), new Vector2(T));
             if (touches) Hurt(e, e == owner ? dmg * 0.5f : dmg, DamageType.Shock, owner, Vector2.Zero);
         }
     }
@@ -377,8 +426,9 @@ public sealed partial class RoomSim
         p.Scoped = false;
         p.FireAnim = MathF.Max(0, p.FireAnim - Dt);
         Btn pressed = input.Buttons & ~prev;
-        if ((pressed & Btn.SwapL) != 0) Cycle(p, true);
-        if ((pressed & Btn.SwapR) != 0) Cycle(p, false);
+        if ((pressed & Btn.SwapL) != 0) Cycle(p, 0);
+        if ((pressed & Btn.SwapR) != 0) Cycle(p, 1);
+        if ((pressed & Btn.Heal) != 0) UseItem(p, p.Bag.Items.Find(i => i.Kind == PickupKind.Medkit));
         if ((pressed & Btn.Detonate) != 0) DetonateAll(p);
 
         foreach (Weapon w in p.Weapons) TickWeapon(p, w);
@@ -406,54 +456,24 @@ public sealed partial class RoomSim
         w.Spin = MathF.Max(0, w.Spin - Dt * 0.8f);
     }
 
-    public static void Cycle(PlayerEnt p, bool left)
+    void Cycle(PlayerEnt p, int hand)
     {
-        int n = p.Weapons.Count;
-        if (n == 0) return;
-        bool wasTwo = p.Left_ is { Info.Hands: 2 };
-        int cur = left ? p.L : p.R, other = wasTwo ? -1 : left ? p.R : p.L;
-        for (int i = 1; i <= n + 1; i++)
-        {
-            int k = (Math.Max(cur, 0) + i) % n;
-            if (k == other || k == cur) continue;
-            Equip(p, k, left);
-            return;
-        }
-    }
-
-    public static void Equip(PlayerEnt p, int index, bool left)
-    {
-        if (index < 0 || index >= p.Weapons.Count) return;
-        bool wasTwo = p.Left_ is { Info.Hands: 2 };
-        if (p.Weapons[index].Info.Hands == 2)
-        {
-            p.L = p.R = index;
-            return;
-        }
-        if (wasTwo) p.L = p.R = -1;
-        if (left)
-        {
-            if (p.R == index) p.R = p.L;
-            p.L = index;
-        }
-        else
-        {
-            if (p.L == index) p.L = p.R;
-            p.R = index;
-        }
+        if (!p.Bag.Cycle(hand)) return;
+        p.Refresh();
+        _host.InventoryChanged(p);
     }
 
     public void DetonateAll(PlayerEnt p)
     {
         foreach (Ent e in Ents.ToArray())
-            if (e is ShotEnt { Shot: ShotKind.Bomb } s && s.Owner == p) Detonate(s, false);
+            if (e is ShotEnt { Shot: ShotKind.Bomb or ShotKind.Mine } s && s.Owner == p) Detonate(s, false);
     }
 
     static float Power(PlayerEnt p, Weapon w)
     {
         float k = 1 + 0.25f * (w.Level - 1);
         if (w.Info.Type is DamageType.Shock or DamageType.Energy) k *= 1 + 0.2f * p.Modules[(int)Module.Capacitor];
-        if (w.Type is WeaponType.Saber or WeaponType.Halberd or WeaponType.Nunchuks) k *= 1 + 0.2f * p.Modules[(int)Module.Servo];
+        if (w.Kind is WeaponType.Saber or WeaponType.Halberd or WeaponType.Nunchuks) k *= 1 + 0.2f * p.Modules[(int)Module.Servo];
         return k * w.Info.Damage;
     }
 
@@ -461,12 +481,12 @@ public sealed partial class RoomSim
     {
         bool click = held && !w.Held, release = !held && w.Held;
         w.Held = held;
-        if (w.Type == WeaponType.Sniper && alt)
+        if (w.Kind == WeaponType.Sniper && w.Big && alt)
         {
             p.Scoped = true;
             return;
         }
-        if (w.Type == WeaponType.Bombs)
+        if (w.Kind == WeaponType.Bombs)
         {
             UseBombs(p, w, held, release, aim);
             return;
@@ -479,9 +499,10 @@ public sealed partial class RoomSim
         p.FireAnim = 0.1f;
         Vector2 muzzle = p.Pos + new Vector2(hand * 2, -2) + aim * 11;
         if (Body.Overlaps(Grid, muzzle, new Vector2(1, 1))) muzzle = p.Pos + new Vector2(0, -2);
-        if (w.Type == WeaponType.Laser)
+        if (WeaponInfo.Heats(w.Type))
         {
-            UseLaser(p, w, muzzle, aim);
+            if (w.Kind == WeaponType.Laser) UseLaser(p, w, muzzle, aim);
+            else UseFreeze(p, w, muzzle, aim);
             return;
         }
         if (w.Cooldown > 0 || w.Reload > 0) return;
@@ -496,7 +517,7 @@ public sealed partial class RoomSim
             return new Vector2(MathF.Cos(a), MathF.Sin(a));
         }
 
-        switch (w.Type)
+        switch (w.Kind)
         {
             case WeaponType.Sidearm:
                 Shoot(p, ShotKind.Bullet, muzzle, Spread(0.02f) * 430, dmg, DamageType.Kinetic, 1.2f);
@@ -507,17 +528,17 @@ public sealed partial class RoomSim
                 Emit(FxKind.Muzzle, muzzle, aim);
                 break;
             case WeaponType.Shotgun:
-                for (int i = 0; i < 7; i++) Shoot(p, ShotKind.Pellet, muzzle, Spread(0.24f) * Rng.Range(330f, 420f), dmg, DamageType.Kinetic, 0.42f);
-                p.M.Vel -= aim * 150;
+                for (int i = 0; i < (w.Big ? 7 : 5); i++) Shoot(p, ShotKind.Pellet, muzzle, Spread(w.Big ? 0.24f : 0.34f) * Rng.Range(330f, 420f), dmg, DamageType.Kinetic, 0.42f);
+                p.M.Vel -= aim * (w.Big ? 150 : 90);
                 Emit(FxKind.Muzzle, muzzle, aim, 1);
                 break;
             case WeaponType.Sniper: FireSniper(p, muzzle, aim, dmg); break;
             case WeaponType.Lightning:
                 Ent? first = null;
-                float best = 170;
+                float best = w.Big ? 170 : 120;
                 foreach (Ent e in Ents)
                 {
-                    if (!Shootable(e, p) && e is not ShotEnt { Shot: ShotKind.Bomb }) continue;
+                    if (!Shootable(e, p) && !Ordnance(e)) continue;
                     Vector2 d = e.Pos - muzzle;
                     float len = d.Length();
                     if (len >= best || len < 1 || Vector2.Dot(d / len, aim) < 0.88f || !Sees(muzzle, e.Pos)) continue;
@@ -526,12 +547,12 @@ public sealed partial class RoomSim
                 }
                 if (first != null)
                 {
-                    Arcs(muzzle, 95, dmg, p, 4, first);
+                    Arcs(muzzle, 95, dmg, p, w.Big ? 4 : 2, first);
                     Electrify(first.Pos + new Vector2(0, first.Half.Y), dmg * 0.7f, p);
                 }
                 else
                 {
-                    TraceHit h = TraceTiles(Grid, muzzle, aim, 150);
+                    TraceHit h = TraceTiles(Grid, muzzle, aim, w.Big ? 150 : 110);
                     for (float d = 0; d < h.Dist; d += T)
                         if (Body.CellAt(Grid, muzzle + aim * d).Fluid == Fluid.Water) { h.Pos = muzzle + aim * d; break; }
                     Emit(FxKind.Arc, muzzle, h.Pos, 0);
@@ -558,6 +579,26 @@ public sealed partial class RoomSim
                 Shoot(p, ShotKind.Missile, muzzle, (aim + new Vector2(0, -0.25f)) * 130, dmg, DamageType.Blast, 2.6f);
                 Emit(FxKind.Muzzle, muzzle, aim, 1);
                 break;
+            case WeaponType.FlameThrower:
+                Shoot(p, ShotKind.Flame, muzzle, Spread(0.14f) * Rng.Range(190f, 240f) + p.M.Vel * 0.4f, dmg, DamageType.Fire, Rng.Range(0.36f, 0.5f) * (w.Big ? 1 : 0.7f), -60);
+                break;
+            case WeaponType.Grenades:
+                Shoot(p, ShotKind.Grenade, muzzle, aim * 300 + new Vector2(0, -40), dmg, DamageType.Blast, 6, 620);
+                Emit(FxKind.Muzzle, muzzle, aim, 1);
+                break;
+            case WeaponType.Swapper:
+                Shoot(p, ShotKind.Swap, muzzle, aim * (w.Big ? 560 : 380), dmg, DamageType.Energy, 0.9f).Alt = w.Big;
+                break;
+            case WeaponType.Ricochet:
+                for (int i = w.Big ? -1 : 0; i <= (w.Big ? 1 : 0); i++)
+                    Shoot(p, ShotKind.Disc, muzzle, Vector2.Transform(aim, Matrix3x2.CreateRotation(i * 0.14f)) * 330, dmg, DamageType.Kinetic, 4);
+                break;
+            case WeaponType.WallGun:
+                Shoot(p, ShotKind.WallSeed, muzzle, aim * 420, 0, DamageType.Energy, 0.4f).Alt = w.Big;
+                break;
+            case WeaponType.Mines:
+                for (int i = w.Big ? -1 : 0; i <= (w.Big ? 1 : 0); i++) LayMine(p, muzzle, aim * (200 + i * 70) + p.M.Vel * 0.4f, dmg, w.Big ? MaxMines * 2 : MaxMines);
+                break;
             case WeaponType.Napalm:
                 var n = Shoot(p, ShotKind.Napalm, muzzle, aim * 270, dmg, DamageType.Fire, alt ? 0.4f : 3, 420);
                 n.Alt = alt;
@@ -565,6 +606,24 @@ public sealed partial class RoomSim
                 break;
         }
         Spend(p, w);
+        Wear(p, w, 1);
+    }
+
+    /// Large weapons wear out with use and are lost at zero. The owner hears about it well before.
+    void Wear(PlayerEnt p, Weapon w, float use)
+    {
+        if (w.Info.Life <= 0) return;
+        float was = w.Condition;
+        w.Condition -= use / w.Info.Life;
+        if ((int)(was * 50) != (int)(w.Condition * 50)) _host.InventoryChanged(p);
+        if (was > 0.25f && w.Condition <= 0.25f) _host.Notify(p, $"{w.Info.Name} IS NEARLY BROKEN. REPAIR IT");
+        if (w.Condition > 0) return;
+        p.Bag.Items.RemoveAll(i => i.Weapon == w);
+        if (p.Bag.Items.Find(i => i.Is(PickupKind.Weapon, (int)WeaponType.Sidearm)) is { Zone: Zone.Pack } spare) p.Bag.Toggle(spare);
+        p.Refresh();
+        _host.InventoryChanged(p);
+        _host.Notify(p, $"YOUR {w.Info.Name} BROKE");
+        Emit(FxKind.Shatter, p.Pos);
     }
 
     static void Spend(PlayerEnt p, Weapon w)
@@ -582,7 +641,7 @@ public sealed partial class RoomSim
         w.Hold = 0;
         if (!tap || w.Cooldown > 0 || w.Mag <= 0) return;
         w.Cooldown = w.Info.Cooldown;
-        Shoot(p, ShotKind.Bomb, p.Pos + new Vector2(0, -4), aim * 230 + p.M.Vel * 0.4f, Power(p, w), DamageType.Blast, 60, 620);
+        Shoot(p, ShotKind.Bomb, p.Pos + new Vector2(0, -4), aim * (w.Big ? 340 : 230) + p.M.Vel * 0.4f, Power(p, w), DamageType.Blast, 60, 620);
         Spend(p, w);
     }
 
@@ -593,7 +652,7 @@ public sealed partial class RoomSim
         float left = 900;
         for (int i = 0; i < 12 && left > 0; i++)
         {
-            TraceHit h = Trace(at, aim, left, e => !pierced.Contains(e) && (Shootable(e, p) || e is ShotEnt { Shot: ShotKind.Bomb }));
+            TraceHit h = Trace(at, aim, left, e => !pierced.Contains(e) && (Shootable(e, p) || Ordnance(e)));
             left -= h.Dist;
             at = h.Pos;
             if (h.Ent is ShotEnt b) Detonate(b, false);
@@ -619,14 +678,8 @@ public sealed partial class RoomSim
 
     void UseLaser(PlayerEnt p, Weapon w, Vector2 from, Vector2 aim)
     {
-        if (w.Overheated) return;
-        w.Heat += Dt * 0.72f;
-        if (w.Heat >= 1)
-        {
-            w.Overheated = true;
-            Emit(FxKind.Steam, from);
-            return;
-        }
+        if (!HeatUp(w, from)) return;
+        Wear(p, w, Dt);
         float dps = Power(p, w) * (1 + 3 * MathF.Min(1, w.Focus));
         Ent? hit = Beam(from, aim, 420, dps, p, w.Focus);
         w.Focus = hit != null && hit.Id == w.FocusId ? w.Focus + Dt / 1.6f : 0;
@@ -640,7 +693,7 @@ public sealed partial class RoomSim
         for (int bounce = 0; bounce < 5 && range > 0; bounce++)
         {
             Ent? skip = bounce == 0 ? owner : null;
-            TraceHit h = Trace(from, dir, range, e => Shootable(e, skip) || e is ShotEnt { Shot: ShotKind.Bomb or ShotKind.Missile });
+            TraceHit h = Trace(from, dir, range, e => Shootable(e, skip) || Ordnance(e) || e is ShotEnt { Shot: ShotKind.Missile });
             for (float d = 0; d < h.Dist; d += T)
             {
                 Vector2 q = from + dir * d;
@@ -653,7 +706,7 @@ public sealed partial class RoomSim
             range -= h.Dist;
             if (h.Ent is ShotEnt s)
             {
-                if (Heat(-1 - s.Id, dps) > 12) Detonate(s, false);
+                if (Heat(-1 - s.Id, dps) > 12) Detonate(s, false, true);
                 return null;
             }
             if (h.Ent is CreatureEnt { Species: Species.Stalker } st)
@@ -683,7 +736,7 @@ public sealed partial class RoomSim
             float heat = Heat(Grid.Idx(h.X, h.Y), dps);
             if (m == Mat.Ice && heat > 5) Cells.Melt(h.X, h.Y);
             else if (m == Mat.Moss && heat > 3) Cells.Ignite(h.X, h.Y, 90);
-            else if (m is Mat.Dirt or Mat.Glass or Mat.Rock) Grid.Damage(h.X, h.Y, dps * Dt);
+            else if (m is Mat.Dirt or Mat.Glass or Mat.Rock or Mat.Flesh) Grid.Damage(h.X, h.Y, dps * Dt);
             return result;
         }
         return result;
@@ -715,7 +768,7 @@ public sealed partial class RoomSim
                 Emit(FxKind.Deflect, s.Pos);
                 continue;
             }
-            if (e is ShotEnt { Shot: ShotKind.Bomb } own && own.Owner == p && own.Age > 0.25f)
+            if (e is ShotEnt own && Ordnance(own) && own.Owner == p && own.Age > 0.25f)
             {
                 own.Stuck = false;
                 own.Vel = aim * 320;

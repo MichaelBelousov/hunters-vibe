@@ -11,23 +11,46 @@ public sealed class TerrainPainter
     static readonly Ramp Grate = new(40, 0.22f, 0.44f), Bed = new(235, 0.18f, 0.2f);
 
     readonly Ramp _rock;
-    readonly bool _base;
+    static readonly Ramp Flesh = new(318, 0.3f, 0.34f), Vein = new(8, 0.6f, 0.52f), Root = new(28, 0.3f, 0.42f);
+    readonly bool _base, _alive;
     readonly ulong _seed;
+    readonly Veins _veins;
 
     public static float RockHue(Theme t) => t switch
     {
-        Theme.Cavern => 262, Theme.Fungal => 165, Theme.Flooded => 205, Theme.Ice => 218, Theme.Magma => 8, _ => 225,
+        Theme.Cavern => 262, Theme.Fungal => 165, Theme.Flooded => 205, Theme.Ice => 218, Theme.Magma => 8, Theme.Living => 318, _ => 225,
     };
 
     public TerrainPainter(Theme theme, ulong seed)
     {
         _rock = new Ramp(RockHue(theme), theme == Theme.Base ? 0.12f : 0.24f, 0.33f);
         _base = theme == Theme.Base;
+        _alive = theme == Theme.Living;
         _seed = seed;
+        _veins = new Veins(seed, 21, 17, 1.75f);
     }
 
-    static bool Natural(Mat m) => m is Mat.Rock or Mat.Dirt or Mat.Moss or Mat.Ice or Mat.Obsidian or Mat.Bedrock or Mat.Crystal;
-    static bool Opaque(TileGrid g, int x, int y) => !g.In(x, y) || (g.Solid(x, y) && g.At(x, y).Mat != Mat.Glass);
+    static readonly Ramp Beam = new(188, 0.9f, 0.66f, true);
+
+    static bool Natural(Mat m) => m is Mat.Rock or Mat.Dirt or Mat.Moss or Mat.Ice or Mat.Obsidian or Mat.Bedrock or Mat.Crystal or Mat.Flesh;
+    static bool Opaque(TileGrid g, int x, int y) => !g.In(x, y) || (g.Solid(x, y) && g.At(x, y).Mat is not (Mat.Glass or Mat.Energy));
+
+    /// Paints a whole grid as square RGBA chunks, in row order.
+    public byte[][] Chunks(TileGrid g, int size)
+    {
+        int across = (g.W + size - 1) / size, down = (g.H + size - 1) / size;
+        var chunks = new byte[across * down][];
+        Parallel.For(0, chunks.Length, i =>
+        {
+            var px = new byte[size * T * size * T * 4];
+            int ox = i % across * size, oy = i / across * size;
+            for (int y = 0; y < size; y++)
+            for (int x = 0; x < size; x++)
+                if (g.In(ox + x, oy + y)) Tile(g, ox + x, oy + y, px, size * T, x * T, y * T);
+            chunks[i] = px;
+        });
+        return chunks;
+    }
 
     /// Writes one 8x8 tile into an RGBA buffer at (px,py).
     public void Tile(TileGrid g, int tx, int ty, byte[] rgba, int stride, int px, int py)
@@ -36,6 +59,19 @@ public sealed class TerrainPainter
         if (m == Mat.Empty)
         {
             for (int y = 0; y < T; y++) Array.Clear(rgba, ((py + y) * stride + px) * 4, T * 4);
+            return;
+        }
+        if (m == Mat.Ladder)
+        {
+            int shift = g.At(tx - 1, ty).Mat == Mat.Ladder ? T : 0;
+            bool top = g.At(tx, ty - 1).Mat != Mat.Ladder && ty > 0;
+            for (int y = 0; y < T; y++)
+            for (int x = 0; x < T; x++)
+            {
+                (Rgb c, byte a) = Rungs(x + shift, ty * T + y, top && y < 2);
+                int i = ((py + y) * stride + px + x) * 4;
+                (rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]) = (c.R, c.G, c.B, a);
+            }
             return;
         }
         Span<(float X, float Y)> open = stackalloc (float, float)[25];
@@ -68,6 +104,19 @@ public sealed class TerrainPainter
         }
     }
 
+    /// Steel rungs in bases, planks on rope in caves, sinew in the living tunnels.
+    (Rgb, byte) Rungs(int x, int wy, bool lip)
+    {
+        Ramp r = _alive ? Root : _base ? Grate : Dirt;
+        if (lip) return (r.C[(wy & 1) == 0 ? 5 : 3], 255);
+        float sway = _base ? 0 : MathF.Sin(wy * (_alive ? 0.23f : 0.11f)) * (_alive ? 1.2f : 0.7f);
+        float l = MathF.Abs(x - 2.5f - sway), rr = MathF.Abs(x - 12.5f - (_alive ? -sway : sway));
+        if (MathF.Min(l, rr) < 1) return (r.C[x - sway is < 2.5f or (> 11 and < 12.5f) ? 5 : 3], 255);
+        int step = _base ? 4 : 6, at = wy % step;
+        if (x is < 3 or > 12 || at > 1) return (default, 0);
+        return (r.C[at == 0 ? 5 : 2], 255);
+    }
+
     (Rgb, byte) Shade(Mat m, int wx, int wy, int x, int y, float dist, bool up, bool down, bool left, bool right)
     {
         float v = 0.6f - MathF.Min(dist, 16) * 0.033f;
@@ -77,6 +126,8 @@ public sealed class TerrainPainter
         if (right && x > 6) v -= 0.1f;
         switch (m)
         {
+            case Mat.Flesh or Mat.Bedrock when m == Mat.Flesh || _alive:
+                return (Tissue(wx, wy, v, dist), 255);
             case Mat.Rock or Mat.Bedrock when !(m == Mat.Bedrock && _base):
                 return ((m == Mat.Bedrock ? Bed : _rock).At(v + Cracks(wx, wy, 9, 6), wx, wy), 255);
             case Mat.Dirt:
@@ -95,6 +146,12 @@ public sealed class TerrainPainter
             case Mat.Glass:
                 bool edge = x == 0 || y == 0 || x == 7 || y == 7, shine = (x + y) is 5 or 6;
                 return (Glass.C[edge ? 4 : 3], (byte)(edge ? 170 : shine ? 130 : 60));
+            case Mat.Energy:
+                float off7 = MathF.Abs(x - 3.5f), ripple = (wy + (int)off7 * 2) % 6 < 2 ? 1 : 0;
+                return off7 < 1 ? (Beam.C[5], (byte)255) : off7 < 2 ? (Beam.C[4], (byte)230) : (Beam.C[3], (byte)(off7 < 3 ? 110 + 60 * ripple : 40 + 60 * ripple));
+            case Mat.Platform when _alive:
+                float sag = 1.6f + MathF.Sin(wx * 0.5f) * 0.9f + MathF.Sin(wx * 0.19f) * 0.7f, off = y - sag;
+                return MathF.Abs(off) > 1.6f ? (default, (byte)0) : (Root.C[off < -0.6f ? 5 : off < 0.7f ? 3 : 1], (byte)255);
             case Mat.Platform:
                 if (y > 3) return (default, (byte)0);
                 bool hole = y is 1 or 2 && wx % 4 is 1 or 2;
@@ -106,6 +163,17 @@ public sealed class TerrainPainter
                 float rust = Noise.Fbm(_seed + 9, wx / 14f, wy / 9f, 2);
                 return ((rust > 0.66f ? Dirt : Plate).At(p, wx, wy), 255);
         }
+    }
+
+    /// Fibrous muscle threaded with rounded veins that fade out away from the open tunnel.
+    Rgb Tissue(int wx, int wy, float v, float dist)
+    {
+        float near = MathF.Max(0, 1 - dist / 18);
+        var (d, below, r) = _veins.Sample(wx, wy);
+        if (d < 1 && r > 0.75f - 0.3f * near) return Vein.At(0.2f + 0.42f * near + 0.1f * r * near - below * 0.24f, wx, wy);
+        if (r > 1.1f && (d - 1) * r < 1.6f) v -= below > 0 ? 0.24f : 0.1f;
+        float fibre = Noise.Value(_seed + 7, wx / 9f + wy / 5f, wy / 2.4f);
+        return Flesh.At(v + 0.03f + (fibre - 0.5f) * 0.24f, wx, wy);
     }
 
     /// Blocky relief: each cell of a warped grid gets its own tilt, dropping sharply at the joints.
@@ -125,11 +193,20 @@ public sealed class TerrainPainter
     {
         var px = new byte[BackSize * BackSize * 4];
         var ramp = new Ramp(RockHue(theme), theme == Theme.Base ? 0.14f : 0.3f, theme == Theme.Base ? 0.17f : 0.15f);
+        var veins = new Veins(seed, 32, 32, 3.2f, BackSize / 32);
         for (int y = 0; y < BackSize; y++)
         for (int x = 0; x < BackSize; x++)
         {
             float v;
-            if (theme == Theme.Base)
+            if (theme == Theme.Living)
+            {
+                float rib = MathF.Sin((x + 14 * MathF.Sin(y / 256f * MathF.Tau * 2)) / 256f * MathF.Tau * 5);
+                var (d, below, r) = veins.Sample(x, y);
+                v = 0.26f + 0.16f * rib + (Noise.Fbm(seed, x / 32f, y / 16f, 3, 8) - 0.5f) * 0.36f;
+                if (d < 1) v = 0.5f - below * 0.2f;
+                else if ((d - 1) * r < 2) v -= 0.15f;
+            }
+            else if (theme == Theme.Base)
             {
                 int sx = x % 64, sy = y % 64;
                 v = 0.42f - (sx < 2 || sy < 2 ? 0.25f : 0) + (sx == 2 || sy == 2 ? 0.12f : 0);

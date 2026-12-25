@@ -10,6 +10,8 @@ public sealed record ServerConfig
     public int MaxPlayers { get; init; } = 16;
     public float RespawnSeconds { get; init; } = 3;
     public float RoundResetSeconds { get; init; } = 25;
+    /// Lets every client spawn items. Only for debug builds and tests.
+    public bool Cheats { get; init; }
 }
 
 public sealed class WorldInstance
@@ -19,6 +21,7 @@ public sealed class WorldInstance
     public required WorldMap Map;
     public readonly Dictionary<int, RoomSim> Rooms = new();
     public readonly Dictionary<int, int> Tally = new();
+    public bool Powered;
 }
 
 public sealed class Session
@@ -40,7 +43,7 @@ public sealed class Session
 
 /// Authoritative server. Each player owns a world; a room only simulates while someone is in it, and each client hears
 /// only about the room it occupies.
-public sealed class GameServer : IRoomHost
+public sealed partial class GameServer : IRoomHost
 {
     const int SnapEvery = 2, MaxQueued = 12;
 
@@ -129,19 +132,36 @@ public sealed class GameServer : IRoomHost
                     if (f.Seq > s.Ack && f.Seq < s.Ack + 600) s.Inputs[f.Seq] = f;
                 }
                 break;
-            case Ask.Equip:
-                RoomSim.Equip(p, r.U8(), r.Bool());
+            case Ask.Move:
+                Item? moved = p.Bag.Find(r.U8());
+                var zone = (Zone)r.U8();
+                int x = r.U8(), y = r.U8(), rot = r.U8() & 3;
+                if (moved == null || zone > Zone.Pack) break;
+                p.Bag.Move(moved, zone, x, y, rot);
+                p.Refresh();
                 s.InvDirty = true;
+                break;
+            case Ask.Use:
+                s.Room?.UseItem(p, p.Bag.Find(r.U8()));
+                break;
+            case Ask.Layout:
+                int layout = r.U8();
+                if (layout < Inventory.Layouts) s.Room?.SelectLayout(p, layout);
+                break;
+            case Ask.Scroll:
+                s.Room?.ScrollLayout(p, r.Bool() ? 1 : -1);
+                break;
+            case Ask.Spawn:
+                var spawn = ((PickupKind)r.U8(), (int)r.U8());
+                if (!_cfg.Cheats) Toast(s, "CHEATS ARE OFF ON THIS SERVER");
+                else if (!p.Dead && ItemInfo.All.Contains(spawn)) s.Room?.Conjure(p, spawn.Item1, spawn.Item2);
                 break;
             case Ask.Craft:
                 int c = r.U8();
                 if (c < Recipe.All.Length && s.Room != null) s.Room.Craft(p, Recipe.All[c]);
                 break;
-            case Ask.Travel:
-                Travel(s, r.U16(), r.U16());
-                break;
             case Ask.Discard:
-                Discard(s, r.U8());
+                if (p.Bag.Find(r.U8()) is { } dropped) s.Room?.PutDown(p, dropped);
                 break;
         }
     }
@@ -168,7 +188,7 @@ public sealed class GameServer : IRoomHost
     static PlayerEnt NewPlayer(int id)
     {
         var p = new PlayerEnt { Kind = EntKind.Player, Sub = (byte)id, Session = id, Half = PlayerMove.Half, Hp = 100, MaxHp = 100 };
-        p.Weapons.Add(new Weapon(WeaponType.Sidearm));
+        p.Give(PickupKind.Weapon, (int)WeaponType.Sidearm);
         return p;
     }
 
@@ -194,10 +214,11 @@ public sealed class GameServer : IRoomHost
     RoomSim RoomOf(WorldInstance w, int id)
     {
         if (w.Rooms.TryGetValue(id, out RoomSim? r)) return r;
-        w.Map.Realize(id);
         RoomNode node = w.Map.Rooms[id];
         r = new RoomSim(node, RoomBuilder.Build(w.Map, node), this, Rng.Hash(w.Map.Seed, id, 77));
         w.Rooms[id] = r;
+        ShowState(w, id);
+        if (node.Kind == RoomKind.Portal) JoinPortals();
         return r;
     }
 
@@ -210,15 +231,15 @@ public sealed class GameServer : IRoomHost
         s.World = w;
         s.Room = room;
         s.Serial++;
+        SetPower(s);
         if (at == null)
         {
-            p.M = new MoveState { Pos = room.Hub - new Vector2(0, PlayerMove.Half.Y), Face = 1 };
+            p.M = new MoveState { Pos = room.Hub - new Vector2(0, PlayerMove.Half.Y), Face = 1, Prev = p.M.Prev };
             p.Invuln = 2;
         }
         else p.M.Pos = at.Value;
         p.Pos = p.M.Pos;
         room.Enter(p);
-        if (room.Portal is { } portal) portal.Tally = w.Tally.GetValueOrDefault(roomId);
         SendRoom(s, room);
         Learn(s, w, room.Node);
         _rosterDirty = true;
@@ -228,7 +249,7 @@ public sealed class GameServer : IRoomHost
     {
         if (!s.Known.TryGetValue(w.Id, out var known)) s.Known[w.Id] = known = new HashSet<int>();
         known.Add(node.Id);
-        SendMap(s, w, new[] { node }.Concat(node.Exits.Select(e => w.Map.Rooms[e.Neighbor])).DistinctBy(n => n.Id), known);
+        SendMap(s, w, node.Exits.Select(e => e.Neighbor).Where(known.Contains).Append(node.Id).Distinct().Select(id => w.Map.Rooms[id]).ToList(), known);
     }
 
     void Advance(Session s)
@@ -269,9 +290,7 @@ public sealed class GameServer : IRoomHost
         p.Angle = f.AimAngle;
         p.Left = f.AimDir.X < 0;
 
-        int l = p.L, r = p.R;
         room.UsePlayer(p, f, prev);
-        if (l != p.L || r != p.R) s.InvDirty = true;
         room.AutoPickup(p);
         if ((f.Buttons & ~prev & Btn.Interact) != 0) Interact(s);
         Cross(s);
@@ -280,9 +299,10 @@ public sealed class GameServer : IRoomHost
     void Interact(Session s)
     {
         RoomSim room = s.Room!;
-        Ent? e = RoomSim.Usable(room.Ents, s.Ent.Pos);
+        Ent? e = RoomSim.Usable(room.Ents, s.Ent);
         if (e is PickupEnt k) room.Take(s.Ent, k);
-        else if (e?.Kind == EntKind.Portal) SendPortals(s);
+        else if (e?.Kind == EntKind.Portal) UsePortal(s);
+        else if (e?.Kind == EntKind.Generator) PowerOn(s.World);
         else if (e?.Kind == EntKind.Terminal) ReadTerminal(s);
     }
 
@@ -290,8 +310,12 @@ public sealed class GameServer : IRoomHost
     {
         RoomNode n = s.Room!.Node;
         if (s.World.Map.Targets(n.Ring) is not { } t) return;
-        _net.Send(s.Peer, new PacketWriter(Op.Marker).U16(s.World.Id).I16(t.Vault.X).I16(t.Vault.Y).I16(t.Portal.X).I16(t.Portal.Y).Done(), true);
-        Toast(s, $"SURVEY: VAULT AND PORTAL MARKED. CORE {WorldMap.Dist(n.X, n.Y)} SECTORS AWAY");
+        var marks = new List<(RoomKind Kind, (int X, int Y) At)> { (RoomKind.Vault, t.Vault) };
+        if (n.Kind != RoomKind.Portal) marks.Add((RoomKind.Portal, t.Portal));
+        var w = new PacketWriter(Op.Marker).U16(s.World.Id).U8(marks.Count);
+        foreach (var (kind, at) in marks) w.U8((int)kind).I16(at.X).I16(at.Y);
+        _net.Send(s.Peer, w.Done(), true);
+        Toast(s, $"SURVEY: {string.Join(", ", marks.Select(m => m.Kind.ToString().ToUpperInvariant()))} MARKED");
     }
 
     /// Hands a player to the neighbouring room once their centre passes a doorway.
@@ -317,58 +341,11 @@ public sealed class GameServer : IRoomHost
             return;
         }
         RoomNode to = s.World.Map.Rooms[exit.Neighbor];
+        if (exit.Secret)
+            RoomBuilder.SetPlug(RoomOf(s.World, to.Id).Grid, to, to.Exits.Find(e => e.Neighbor == n.Id && e.Side == WorldMap.Opposite(side))!, Mat.Empty);
         Vector2 pos = at + new Vector2((n.X - to.X) * cw, (n.Y - to.Y) * ch);
         if (side == Side.Up) p.M.Vel.Y = MathF.Min(p.M.Vel.Y, -250);
         Place(s, s.World, to.Id, pos);
-    }
-
-    void Travel(Session s, int worldId, int roomId)
-    {
-        if (s.Room is not { } room || RoomSim.Usable(room.Ents, s.Ent.Pos)?.Kind != EntKind.Portal) return;
-        if (!Destinations(s).Any(d => d.World.Id == worldId && d.Room == roomId)) return;
-        WorldInstance from = s.World, to = _worlds[worldId];
-        Bump(from, room.Node.Id);
-        Bump(to, roomId);
-        room.Emit(FxKind.Teleport, s.Ent.Pos);
-        Place(s, to, roomId, null);
-        s.Room!.Emit(FxKind.Teleport, s.Ent.Pos);
-        s.Ent.Invuln = 3;
-        if (OwnerOf(to) is { } owner && owner != s)
-            Toast(owner, "A PORTAL TALLY IN YOUR WORLD JUST CHANGED");
-        Prune();
-    }
-
-    static void Bump(WorldInstance w, int room)
-    {
-        int n = w.Tally[room] = w.Tally.GetValueOrDefault(room) + 1;
-        if (w.Rooms.TryGetValue(room, out RoomSim? r) && r.Portal is { } p) p.Tally = n;
-    }
-
-    /// Portals the traveller has seen, plus any opened by the owner of each world.
-    IEnumerable<(WorldInstance World, int Room)> Destinations(Session s)
-    {
-        foreach (WorldInstance w in _worlds.Values)
-        {
-            var seen = new HashSet<int>(s.Known.GetValueOrDefault(w.Id) ?? new());
-            if (OwnerOf(w) is { } o)
-                seen.UnionWith(o.Known.GetValueOrDefault(w.Id) ?? new());
-            foreach (int id in seen.Order())
-                if (w.Map.Rooms[id].Kind == RoomKind.Portal && !(w == s.World && id == s.Room?.Node.Id)) yield return (w, id);
-        }
-    }
-
-    void Discard(Session s, int index)
-    {
-        PlayerEnt p = s.Ent;
-        if (s.Room == null || index >= p.Weapons.Count || p.Weapons[index].Type == WeaponType.Sidearm) return;
-        Weapon w = p.Weapons[index];
-        int Fix(int i) => i == index ? -1 : i > index ? i - 1 : i;
-        p.Weapons.RemoveAt(index);
-        p.L = Fix(p.L);
-        p.R = Fix(p.R);
-        if (p.L < 0 && p.R != 0) p.L = 0;
-        s.Room.Drop(PickupKind.Weapon, (int)w.Type, 1, p.Pos, false, w.Level);
-        s.InvDirty = true;
     }
 
     void Respawn(Session s)
@@ -386,17 +363,12 @@ public sealed class GameServer : IRoomHost
         _rosterDirty = true;
     }
 
-    void Prune()
-    {
-        foreach (WorldInstance w in _worlds.Values.ToArray())
-            if (_sessions.Values.All(s => s.Home != w.Id && s.World != w)) _worlds.Remove(w.Id);
-    }
-
     void ResetRound()
     {
         Winner = null;
         _round++;
         _worlds.Clear();
+        _joins.Clear();
         foreach (Session s in _sessions.Values)
         {
             s.Room = null;
@@ -482,16 +454,15 @@ public sealed class GameServer : IRoomHost
 
     static bool Same(Cell a, Cell b) => a.Mat == b.Mat && a.Fluid == b.Fluid && a.Level == b.Level && a.Fire > 0 == b.Fire > 0;
 
-    void SendMap(Session s, WorldInstance world, IEnumerable<RoomNode> rooms, HashSet<int> known)
+    /// Only visited rooms are ever sent. Their doors come with them, except secret ones nobody has used yet.
+    void SendMap(Session s, WorldInstance world, List<RoomNode> rooms, HashSet<int> known)
     {
-        var list = rooms.ToList();
-        var w = new PacketWriter(Op.Map).U16(world.Id).U8(list.Count);
-        foreach (RoomNode n in list)
+        var w = new PacketWriter(Op.Map).U16(world.Id).U8(rooms.Count);
+        foreach (RoomNode n in rooms)
         {
-            bool seen = known.Contains(n.Id);
-            w.U16(n.Id).I16(n.X).I16(n.Y).U8(n.CW).U8(n.CH).Bool(seen).U8(n.Ring).U8(seen ? (int)n.Kind : 0).U8(seen ? (int)n.Theme : 0);
-            w.U8(seen ? n.Exits.Count : 0);
-            if (seen) foreach (Exit e in n.Exits) w.U8((int)e.Side).I16(e.CellX).I16(e.CellY).U8((int)e.Gate);
+            var doors = n.Exits.Where(e => !e.Secret || known.Contains(e.Neighbor)).ToList();
+            w.U16(n.Id).I16(n.X).I16(n.Y).U8(n.CW).U8(n.CH).U8(n.Ring).U8((int)n.Kind).U8((int)n.Theme).U8(doors.Count);
+            foreach (Exit e in doors) w.U8((int)e.Side).I16(e.CellX).I16(e.CellY).U8((int)e.Gate).Bool(known.Contains(e.Neighbor));
         }
         _net.Send(s.Peer, w.Done(), true);
     }
@@ -500,10 +471,10 @@ public sealed class GameServer : IRoomHost
     {
         s.InvDirty = false;
         PlayerEnt p = s.Ent;
-        var w = new PacketWriter(Op.Inventory).U8(p.Abilities).U8(p.L).U8(p.R).U8(p.Weapons.Count);
-        foreach (Weapon k in p.Weapons) w.U8((int)k.Type).U8(k.Level);
-        foreach (int i in p.Ingredients) w.U16(i);
-        foreach (int i in p.Modules) w.U8(i);
+        var w = new PacketWriter(Op.Inventory).U8(p.Abilities).U8(p.Bag.Items.Count);
+        foreach (Item i in p.Bag.Items) w.U8(i.Id).U8((int)i.Kind).U8(i.Sub).U8(i.Count).U8(i.Level).U8((int)MathF.Ceiling(Math.Clamp(i.Weapon?.Condition ?? 1, 0, 1) * 255)).U8((int)i.Zone).U8(i.X).U8(i.Y).U8(i.Rot);
+        w.U8(p.Bag.Layout);
+        for (int k = 0; k < Inventory.Layouts; k++) w.U8(p.Bag.InLayout(k, 0)?.Id ?? 0).U8(p.Bag.InLayout(k, 1)?.Id ?? 0);
         _net.Send(s.Peer, w.Done(), true);
     }
 
@@ -514,18 +485,6 @@ public sealed class GameServer : IRoomHost
         foreach (Session s in _sessions.Values)
             w.U8(s.Id).Str(s.Name).U16(s.World.Id).U16(s.Home).U8(s.Room?.Node.Ring ?? 0).U8(s.Ent.Bounty).U8(s.Ent.Kills);
         SendAll(w.Done());
-    }
-
-    void SendPortals(Session s)
-    {
-        var list = Destinations(s).ToList();
-        var w = new PacketWriter(Op.Portals).U8(list.Count);
-        foreach (var (world, room) in list)
-        {
-            string owner = OwnerOf(world)?.Name ?? "ABANDONED";
-            w.U16(world.Id).U16(room).U8(world.Map.Rooms[room].Ring).U16(world.Tally.GetValueOrDefault(room)).Bool(world.Id == s.Home).Str(owner);
-        }
-        _net.Send(s.Peer, w.Done(), true);
     }
 
     static void WriteHand(PacketWriter w, Weapon? k)
@@ -559,13 +518,13 @@ public sealed class GameServer : IRoomHost
             ref MoveState m = ref p.M;
             var w = new PacketWriter(Op.Snap).U16(s.Serial).U32(_tick).U32(s.Ack);
             w.V2(m.Pos).V2(m.Vel).V2(m.DashDir).F32(m.Coyote).F32(m.Buffer).F32(m.DashTime).F32(m.DashCool).F32(m.DropTime)
-                .U8(m.Face + 1).U8(m.Wall + 1).U8(m.AirJumps).Bool(m.Ground).U16((int)m.Prev);
-            w.F32(p.Hp).F32(p.MaxHp).Bool(p.Stun > 0).Bool(p.Scoped);
+                .U8(m.Face + 1).U8(m.Wall + 1).U8(m.Kicked + 1).U8(m.AirJumps).Bool(m.Ground).Bool(m.Climb).U16((int)m.Prev);
+            w.F32(p.Hp).F32(p.MaxHp).Bool(p.Stun > 0).Bool(p.Scoped).U8((int)MathF.Ceiling(p.Breath * 255));
             WriteHand(w, p.Left_);
             WriteHand(w, p.Right_);
             w.U16(room.Ents.Count);
             foreach (Ent e in room.Ents)
-                w.U16(e.Id).U8((int)e.Kind).U8(e.Sub).Fix(e.Pos).U8((int)e.Flags | (e is PlayerEnt { M.Dashing: true } ? (int)EntFlags.Hidden : 0))
+                w.U16(e.Id).U8((int)e.Kind).U8(e.Sub).Fix(e.Pos).U16((int)e.Flags | (e is PlayerEnt { M.Dashing: true } ? (int)EntFlags.Hidden : 0))
                     .U8(e.Anim).U8((int)(Math.Clamp(e.Hp / e.MaxHp, 0, 1) * 255)).U8(InputFrame.PackAngle(e.Angle) >> 8).U8(e.A).U8(e.B);
             w.U8(room.Fx.Count);
             foreach (Fx f in room.Fx) w.U8((int)f.Kind).Fix(f.A).Fix(f.B).U8(f.P);

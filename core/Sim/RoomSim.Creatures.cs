@@ -27,6 +27,7 @@ public sealed partial class RoomSim
                 case Species.Sentry: Sentry(c, info); break;
                 case Species.Mosshorn: Mosshorn(c, info); break;
                 case Species.Eel: Eel(c, info); break;
+                case Species.Phage: Phage(c, info); break;
             }
         }
         else if (info.Flies) c.Vel *= 0.92f;
@@ -51,7 +52,7 @@ public sealed partial class RoomSim
     void Integrate(CreatureEnt c, SpeciesInfo info)
     {
         bool swim = Body.CellAt(Grid, c.Pos).Fluid == Fluid.Water;
-        if (!info.Flies || (c.Species == Species.Eel && !swim))
+        if (!info.Flies || (c.Species == Species.Eel && !swim) || c.Frozen > 0)
         {
             c.Vel.Y = MathF.Min(300, c.Vel.Y + (swim ? 250 : 800) * Dt);
             if (swim) c.Vel.Y = MathF.Min(c.Vel.Y, 50);
@@ -228,7 +229,7 @@ public sealed partial class RoomSim
     void Burrower(CreatureEnt c, SpeciesInfo i)
     {
         Mat under = Grid.At((int)(c.Pos.X / T), (int)((c.Pos.Y + c.Half.Y + 3) / T)).Mat;
-        bool soft = under is Mat.Rock or Mat.Dirt or Mat.Moss or Mat.Ice;
+        bool soft = under is Mat.Rock or Mat.Dirt or Mat.Moss or Mat.Ice or Mat.Flesh;
         if (c.Hidden && c.Ground && !soft) c.Hidden = false;
         if (c.Target is not { } t)
         {
@@ -422,6 +423,25 @@ public sealed partial class RoomSim
         int aheadY = (int)((c.Pos.Y + c.Vel.Y * 0.05f - c.Half.Y) / T);
         if (c.Vel.Y < 0 && Grid.At((int)(c.Pos.X / T), aheadY).Fluid != Fluid.Water) c.Vel.Y = 0;
         if (MathF.Abs(c.Vel.X) > 4) c.Left = c.Vel.X < 0;
+    }
+
+    /// The ship's immune system. Ignores hunters until the ship is cut, then swarms, latches on and feeds.
+    void Phage(CreatureEnt c, SpeciesInfo i)
+    {
+        if (c.Target is not { } t) { c.State = AiState.Idle; Drift(c, i.Speed * 0.4f); return; }
+        Face(c, t);
+        if (c.State == AiState.Recover && c.T > 0)
+        {
+            c.Vel *= 0.96f;
+            return;
+        }
+        c.State = Gap(c, t) < 40 ? AiState.Attack : AiState.Chase;
+        Hover(c, t.Pos + new Vector2(MathF.Sin(c.Age * 5 + c.Id) * 12, MathF.Cos(c.Age * 4 + c.Id) * 10), i.Speed, 0.08f);
+        if (!Bite(c, i.Damage, DamageType.Kinetic, 30, 0.6f)) return;
+        c.Hp = MathF.Min(c.MaxHp, c.Hp + 5);
+        if (++c.Shots % 4 != 0) return;
+        c.Vel = Vector2.Normalize(c.Pos - t.Pos + new Vector2(0.01f, -8)) * 160;
+        (c.State, c.T) = (AiState.Recover, 0.9f);
     }
 
     void SpawnBoss(Vector2 feet)

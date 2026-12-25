@@ -7,7 +7,7 @@ namespace Bounty.Core.Sim;
 public enum Btn : ushort
 {
     None = 0, Left = 1, Right = 2, Up = 4, Down = 8, Jump = 16, Dash = 32, FireL = 64, FireR = 128,
-    Interact = 256, Detonate = 512, SwapL = 1024, SwapR = 2048,
+    Interact = 256, Detonate = 512, SwapL = 1024, SwapR = 2048, Heal = 4096,
 }
 
 public struct InputFrame
@@ -44,10 +44,16 @@ public readonly struct GateFilter
     public static bool Overlaps(Gate g, Vector2 p, Vector2 half) =>
         p.X + half.X > g.X0 && p.X - half.X < g.X1 && p.Y + half.Y > g.Y0 && p.Y - half.Y < g.Y1;
 
-    public bool Blocks(Vector2 from, Vector2 to, Vector2 half)
+    public bool Blocks(Vector2 from, Vector2 to, Vector2 half) => Blocks(from, to, half, out _);
+
+    public bool Blocks(Vector2 from, Vector2 to, Vector2 half, out Gate by)
     {
         foreach (Gate g in Gates)
+        {
+            by = g;
             if (!Open(g) && Overlaps(g, to, half) && !Overlaps(g, from, half)) return true;
+        }
+        by = default;
         return false;
     }
 }
@@ -103,6 +109,12 @@ public static class Body
             return hit | Hit.Floor;
         }
 
+        if (gates.Blocks(pos, new Vector2(pos.X, pos.Y + dy), half, out Gate shut))
+        {
+            pos.Y = dy > 0 ? shut.Y0 - half.Y : shut.Y1 + half.Y;
+            vel.Y = 0;
+            return hit | (dy > 0 ? Hit.Floor : Hit.Ceiling);
+        }
         if (dy >= 0)
         {
             if (!drop && Lands(g, pos, half, dy + Eps, out float top) || drop && LandsSolid(g, pos, half, dy + Eps, out top))
@@ -127,17 +139,17 @@ public static class Body
         return hit;
     }
 
-    static bool LandsSolid(TileGrid g, Vector2 p, Vector2 h, float reach, out float top) => Scan(g, p, h, reach, MatFlags.Solid, out top);
-    static bool Lands(TileGrid g, Vector2 p, Vector2 h, float reach, out float top) => Scan(g, p, h, reach, MatFlags.Solid | MatFlags.OneWay, out top);
+    static bool LandsSolid(TileGrid g, Vector2 p, Vector2 h, float reach, out float top) => Scan(g, p, h, reach, false, out top);
+    static bool Lands(TileGrid g, Vector2 p, Vector2 h, float reach, out float top) => Scan(g, p, h, reach, true, out top);
 
-    static bool Scan(TileGrid g, Vector2 p, Vector2 h, float reach, MatFlags flags, out float top)
+    static bool Scan(TileGrid g, Vector2 p, Vector2 h, float reach, bool rest, out float top)
     {
         float feet = p.Y + h.Y;
         int x0 = Floor(p.X - h.X), x1 = Floor(p.X + h.X - Eps);
         for (int y = (int)MathF.Ceiling((feet - Eps * 2) / T); y * T <= feet + reach; y++)
         for (int x = x0; x <= x1; x++)
         {
-            if (!Mats.Has(g.MatClamped(x, y), flags)) continue;
+            if (!Mats.Has(g.MatClamped(x, y), MatFlags.Solid) && !(rest && g.Rests(x, y))) continue;
             top = y * T;
             return true;
         }
@@ -152,19 +164,21 @@ public struct MoveState
 {
     public Vector2 Pos, Vel, DashDir;
     public float Coyote, Buffer, DashTime, DashCool, DropTime;
-    public sbyte Face, Wall;
+    public sbyte Face, Wall, Kicked;
     public byte AirJumps;
-    public bool Ground;
+    public bool Ground, Climb;
     public Btn Prev;
 
     public readonly bool Dashing => DashTime > 0;
 }
 
-/// Player locomotion. Runs identically on the server and in client prediction, so it may only depend on its arguments.
+/// Player locomotion. Kicking off a wall carries you away from it, and the same wall cannot be kicked twice before
+/// touching the ground or another one, so only narrow shafts can be climbed that way. Runs identically on the server and
+/// in client prediction, so it may only depend on its arguments.
 public static class PlayerMove
 {
     public static readonly Vector2 Half = new(5, 10);
-    public const float Dt = 1f / 60f, Speed = 112, JumpVel = 290, Gravity = 900, MaxFall = 340, DashSpeed = 400, DashLength = 0.17f;
+    public const float Dt = 1f / 60f, Speed = 112, JumpVel = 290, Gravity = 900, MaxFall = 340, DashSpeed = 400, DashLength = 0.17f, ClimbUp = 100, ClimbDown = 135;
 
     public static bool Has(int abilities, Ability a) => (abilities & (1 << (int)a)) != 0;
 
@@ -183,6 +197,7 @@ public static class PlayerMove
         s.Buffer = (pressed & Btn.Jump) != 0 ? 0.12f : MathF.Max(0, s.Buffer - Dt);
         s.DashCool = MathF.Max(0, s.DashCool - Dt);
         s.DropTime = MathF.Max(0, s.DropTime - Dt);
+        if (s.Ground || s.Climb || wet) s.Kicked = 0;
         if (s.Ground && Has(abilities, Ability.GravBoots)) s.AirJumps = 1;
 
         if ((pressed & Btn.Dash) != 0 && s.DashCool <= 0 && Has(abilities, Ability.PhaseDash))
@@ -193,6 +208,9 @@ public static class PlayerMove
             s.DashTime = DashLength;
             s.DashCool = 0.55f;
         }
+
+        if (s.DashTime > 0) s.Climb = false;
+        else if (Climb(ref s, b, pressed, dir, g, gates, abilities)) return;
 
         if (s.DashTime > 0)
         {
@@ -219,9 +237,10 @@ public static class PlayerMove
                     s.Vel.Y = -JumpVel;
                     s.Buffer = s.Coyote = 0;
                 }
-                else if (s.Wall != 0)
+                else if (s.Wall != 0 && s.Wall != s.Kicked)
                 {
-                    s.Vel = new Vector2(-s.Wall * 170, -JumpVel * 0.92f);
+                    s.Vel = new Vector2(-s.Wall * 210, -JumpVel * 0.6f);
+                    s.Kicked = s.Wall;
                     s.Buffer = 0;
                 }
                 else if (s.AirJumps > 0 && !wet)
@@ -255,6 +274,40 @@ public static class PlayerMove
             if (Body.Overlaps(g, s.Pos + new Vector2(1.5f, 0), Half)) s.Wall = 1;
             else if (Body.Overlaps(g, s.Pos - new Vector2(1.5f, 0), Half)) s.Wall = -1;
         }
+    }
+
+    static bool Rung(TileGrid g, Vector2 p) => g.MatClamped((int)MathF.Floor(p.X / TileGrid.Tile), (int)MathF.Floor(p.Y / TileGrid.Tile)) == Mat.Ladder;
+
+    /// Up or down takes hold of a ladder, jump lets go of it. Returns true if the ladder handled this step.
+    static bool Climb(ref MoveState s, Btn b, Btn pressed, float dir, TileGrid g, IReadOnlyList<Gate> gates, int abilities)
+    {
+        bool up = (b & Btn.Up) != 0, down = (b & Btn.Down) != 0;
+        Vector2 feet = s.Pos + new Vector2(0, Half.Y - 1), under = s.Pos + new Vector2(0, Half.Y + 2);
+        bool on = Rung(g, s.Pos) || Rung(g, feet), below = Rung(g, under);
+        if (s.Climb) s.Climb = on || (down && below);
+        else s.Climb = s.DropTime <= 0 && ((up && on) || (down && below)) && (pressed & Btn.Jump) == 0;
+        if (!s.Climb) return false;
+
+        s.Coyote = s.Buffer = 0;
+        s.Wall = 0;
+        if (Has(abilities, Ability.GravBoots)) s.AirJumps = 1;
+        if ((pressed & Btn.Jump) != 0)
+        {
+            s.Climb = false;
+            s.DropTime = 0.2f;
+            s.Vel = new Vector2(dir * Speed, down ? 60 : -JumpVel);
+            return false;
+        }
+
+        const int T = TileGrid.Tile;
+        Vector2 hold = Rung(g, s.Pos) ? s.Pos : Rung(g, feet) ? feet : under;
+        float middle = MathF.Floor(hold.X / T) * T + (Rung(g, hold - new Vector2(T, 0)) ? 0 : T);
+        s.Vel.X = dir != 0 && up == down ? dir * 60 : Math.Clamp((middle - s.Pos.X) / Dt, -90, 90);
+        s.Vel.Y = up == down ? 0 : up ? -ClimbUp : ClimbDown;
+        Hit hit = Body.Move(g, ref s.Pos, ref s.Vel, Half, Dt, false, true, new GateFilter(gates, abilities, false));
+        s.Ground = (hit & Hit.Floor) != 0;
+        if (s.Ground || !(Rung(g, s.Pos) || Rung(g, s.Pos + new Vector2(0, Half.Y - 1)))) s.Climb = false;
+        return true;
     }
 
     public static float Approach(float v, float target, float step) =>

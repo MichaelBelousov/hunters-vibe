@@ -16,7 +16,7 @@ public static class Reachability
         Passable(g, x, y) && Passable(g, x + 1, y) && Passable(g, x, y - 1) &&
         Passable(g, x + 1, y - 1) && Passable(g, x, y - 2) && Passable(g, x + 1, y - 2);
 
-    static bool Holds(TileGrid g, int x, int y) => Mats.Has(g.At(x, y).Mat, MatFlags.Solid | MatFlags.OneWay);
+    static bool Holds(TileGrid g, int x, int y) => g.In(x, y) && (g.Solid(x, y) || g.Rests(x, y));
 
     public static bool Standable(TileGrid g, int x, int y) =>
         Fits(g, x, y) && (Holds(g, x, y + 1) || Holds(g, x + 1, y + 1));
@@ -32,7 +32,8 @@ public static class Reachability
         for (int x = 0; x < w; x++)
         {
             fits[y * w + x] = Fits(g, x, y);
-            stand[y * w + x] = fits[y * w + x] && (Holds(g, x, y + 1) || Holds(g, x + 1, y + 1) || g.At(x, y).Fluid == Fluid.Water);
+            stand[y * w + x] = fits[y * w + x] && (Holds(g, x, y + 1) || Holds(g, x + 1, y + 1) || g.At(x, y).Fluid == Fluid.Water
+                || g.At(x, y).Mat == Mat.Ladder || g.At(x + 1, y).Mat == Mat.Ladder);
         }
         var seen = new bool[n * S];
         var visited = new bool[n];

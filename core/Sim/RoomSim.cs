@@ -29,6 +29,8 @@ public sealed partial class RoomSim
     readonly IRoomHost _host;
     readonly List<Ent> _spawned = new();
     readonly Dictionary<int, float> _heat = new();
+    const int HealMin = 600, HealMax = 960;
+    readonly List<(int Index, int Due)> _wounds = new();
     ushort _nextId = 1;
     int _tick;
 
@@ -107,8 +109,12 @@ public sealed partial class RoomSim
                 Add(new Ent { Kind = EntKind.Terminal, Half = th, Pos = At(th) });
                 break;
             case SpawnKind.Portal:
-                var ph = new Vector2(16, 24);
+                Vector2 ph = PortalHalf;
                 Add(new PropEnt { Kind = EntKind.Portal, Half = ph, Pos = At(ph) });
+                break;
+            case SpawnKind.Generator:
+                var gh = new Vector2(18, 17);
+                Add(new PropEnt { Kind = EntKind.Generator, Half = gh, Pos = At(gh) });
                 break;
             case SpawnKind.Weapon: Drop(PickupKind.Weapon, s.Sub, 1, s.Pos - new Vector2(0, 7), true); break;
             case SpawnKind.Ability: Drop(PickupKind.Ability, s.Sub, 1, s.Pos - new Vector2(0, 12), true); break;
@@ -153,6 +159,8 @@ public sealed partial class RoomSim
     {
         _tick++;
         if (_tick % 3 == 0) TickCells();
+        TickTissue();
+        TickWalls();
         foreach (Ent e in Ents)
         {
             if (e.Dead) continue;
@@ -169,6 +177,36 @@ public sealed partial class RoomSim
         }
         if (_heat.Count > 0 && _tick % 30 == 0) _heat.Clear();
         Flush();
+    }
+
+    /// Living walls close their wounds, and phages converge on whoever is nearest to a fresh one.
+    void TickTissue()
+    {
+        foreach (var (i, was) in Grid.Broken)
+        {
+            if (was != Mat.Flesh) continue;
+            _wounds.Add((i, _tick + Rng.Range(HealMin, HealMax)));
+            var at = new Vector2((i % Grid.W + 0.5f) * T, (i / Grid.W + 0.5f) * T);
+            Emit(FxKind.Blood, at, new Vector2(0, -1));
+            if (Players.Where(p => !p.Dead).MinBy(p => Vector2.DistanceSquared(p.Pos, at)) is not { } culprit) continue;
+            foreach (Ent e in Ents)
+                if (e is CreatureEnt { Species: Species.Phage } c && Vector2.Distance(c.Pos, at) < 260) Provoke(c, culprit);
+        }
+        Grid.Broken.Clear();
+        for (int k = _wounds.Count - 1; k >= 0; k--)
+        {
+            var (i, due) = _wounds[k];
+            if (_tick < due) continue;
+            int x = i % Grid.W, y = i / Grid.W;
+            var at = new Vector2((x + 0.5f) * T, (y + 0.5f) * T);
+            if (Ents.Exists(e => e.Overlaps(at, new Vector2(12, 12))))
+            {
+                _wounds[k] = (i, _tick + 60);
+                continue;
+            }
+            _wounds.RemoveAt(k);
+            if (Grid.At(x, y).Mat == Mat.Empty) Grid.SetMat(x, y, Mat.Flesh);
+        }
     }
 
     void TickCells()
@@ -190,11 +228,12 @@ public sealed partial class RoomSim
         Hit h = Body.Move(Grid, ref p.Pos, ref p.Vel, p.Half, Dt, false, false, GateFilter.Closed);
         if ((h & Hit.Floor) != 0) p.Vel.X *= 0.8f;
         Contain(p);
+        if (p.DroppedBy != null && Vector2.Distance(p.DroppedBy.Pos, p.Pos) > 48) p.DroppedBy = null;
         if (p.Age < 0.5f || p.What is PickupKind.Weapon or PickupKind.Ability) return;
         foreach (PlayerEnt pl in Players)
         {
             Vector2 d = pl.Pos - p.Pos;
-            if (d.LengthSquared() < 44 * 44) p.Vel += Vector2.Normalize(d) * 40;
+            if (pl != p.DroppedBy && d.LengthSquared() < 44 * 44 && pl.Bag.HasRoom(p.What, p.Item)) p.Vel += Vector2.Normalize(d) * 40;
         }
     }
 
@@ -209,6 +248,9 @@ public sealed partial class RoomSim
     {
         e.Invuln = MathF.Max(0, e.Invuln - Dt);
         e.Stun = MathF.Max(0, e.Stun - Dt);
+        TickCold(e);
+        if (e is PlayerEnt diver) TickBreath(diver);
+        if (e.Dead) return;
         if (e.Kind is not (EntKind.Player or EntKind.Creature or EntKind.Flora or EntKind.Bank or EntKind.Boss)) return;
 
         bool lava = false, fire = false, water = false;
@@ -298,6 +340,8 @@ public sealed partial class RoomSim
                 else if (e.Kind is not (EntKind.Flora or EntKind.Crate)) return 0;
                 break;
         }
+        mul *= BreakIce(e, amount, type);
+        if (type == DamageType.Cold && source != null) Chill(e, amount * 0.04f);
         if (type == DamageType.Shock && e.Wet > 0) mul *= 1.6f;
         if (type == DamageType.Fire && e.Wet > 0) mul *= 0.3f;
         float dealt = amount * mul;
@@ -380,6 +424,18 @@ public sealed partial class RoomSim
                 Drop(PickupKind.Ingredient, (int)Ingredient.Crystal, 1, e.Pos);
                 Freeze(e.Pos, 30, 14, source ?? e);
                 break;
+            case Flora.Bladder:
+                Drop(PickupKind.Ingredient, (int)Ingredient.Biomass, 1, e.Pos);
+                Emit(FxKind.Pulse, e.Pos, new Vector2(46, 0), 3);
+                foreach (Ent o in Ents)
+                {
+                    Vector2 d = o.Pos - e.Pos - new Vector2(0, 8);
+                    if (o.Dead || d.Length() > 46) continue;
+                    Vector2 push = Vector2.Normalize(d + new Vector2(0.01f, 0)) * 330;
+                    if (o is PlayerEnt pl) pl.M.Vel = push;
+                    else if (o is CreatureEnt or ShotEnt { Stuck: false }) o.Vel = push;
+                }
+                break;
             case Flora.ShardBloom:
                 Drop(PickupKind.Ingredient, (int)Ingredient.Crystal, 1, e.Pos);
                 for (int i = 0; i < 6; i++)
@@ -414,11 +470,8 @@ public sealed partial class RoomSim
     /// Everything but the sidearm and abilities falls out. A player's kill also pays out the victim's bounty.
     void ScatterLoot(PlayerEnt p, PlayerEnt? killer)
     {
-        foreach (Weapon w in p.Weapons.Where(w => w.Type != WeaponType.Sidearm)) Drop(PickupKind.Weapon, (int)w.Type, 1, p.Pos, false, w.Level);
-        for (int i = 0; i < p.Ingredients.Length; i++)
-            if (p.Ingredients[i] > 0) Drop(PickupKind.Ingredient, i, p.Ingredients[i], p.Pos);
-        for (int i = 0; i < p.Modules.Length; i++)
-            for (int k = 0; k < p.Modules[i]; k++) Drop(PickupKind.Module, i, 1, p.Pos);
+        foreach (Item i in p.Bag.Items)
+            if (!ItemInfo.IsBound(i.Kind, i.Sub)) Drop(i.Kind, i.Sub, i.Count, p.Pos, false, i.Level).Condition = i.Weapon?.Condition ?? 1;
         if (killer != null && killer != p)
         {
             for (int i = 0; i < 3 + p.Bounty; i++) Drop(PickupKind.Ingredient, Rng.Range(0, (int)Ingredient.Count), 2, p.Pos);
@@ -427,10 +480,7 @@ public sealed partial class RoomSim
             for (int i = 0; i < 2; i++) Drop(PickupKind.Medkit, 0, 1, p.Pos);
             killer.Kills++;
         }
-        p.Weapons.RemoveAll(w => w.Type != WeaponType.Sidearm);
-        Array.Clear(p.Ingredients);
-        Array.Clear(p.Modules);
-        p.L = 0;
-        p.R = -1;
+        p.Bag.Items.RemoveAll(i => !ItemInfo.IsBound(i.Kind, i.Sub));
+        p.Refresh();
     }
 }

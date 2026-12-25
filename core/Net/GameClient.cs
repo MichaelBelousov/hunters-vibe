@@ -21,10 +21,9 @@ public sealed class Ghost
 }
 
 public readonly record struct HandView(int Mag, float Reload, float Heat, bool Overheated);
-public readonly record struct ExitView(Side Side, int X, int Y, Ability Gate);
-public sealed record RoomView(int Id, int X, int Y, int CW, int CH, bool Seen, int Ring, RoomKind Kind, Theme Theme, ExitView[] Exits);
+public readonly record struct ExitView(Side Side, int X, int Y, Ability Gate, bool Used);
+public sealed record RoomView(int Id, int X, int Y, int CW, int CH, int Ring, RoomKind Kind, Theme Theme, ExitView[] Exits);
 public readonly record struct RosterEntry(int Id, string Name, int World, int Home, int Ring, int Bounty, int Kills);
-public readonly record struct PortalEntry(int World, int Room, int Ring, int Tally, bool Own, string Owner);
 
 public sealed class ClientRoom
 {
@@ -67,27 +66,24 @@ public sealed class GameClient
     public float MaxHp { get; private set; } = 100;
     public bool Alive { get; private set; }
     public string? KilledBy { get; private set; }
+    public float Breath { get; private set; } = 1;
     public bool Stunned { get; private set; }
     public bool Scoped { get; private set; }
     public HandView LeftHand { get; private set; }
     public HandView RightHand { get; private set; }
     public int Abilities { get; private set; }
-    public int L { get; private set; } = 255;
-    public int R { get; private set; } = 255;
-    public List<(WeaponType Type, int Level)> Weapons { get; } = new();
-    public int[] Ingredients { get; } = new int[(int)Ingredient.Count];
-    public int[] Modules { get; } = new int[(int)Module.Count];
+    public Inventory Bag { get; } = new();
+    public int BagVersion { get; private set; }
     public Dictionary<int, Dictionary<int, RoomView>> Maps { get; } = new();
-    public Dictionary<int, List<(int X, int Y, bool Vault)>> Markers { get; } = new();
+    public Dictionary<int, List<(int X, int Y, RoomKind Kind)>> Markers { get; } = new();
     public List<RosterEntry> Roster { get; } = new();
-    public List<PortalEntry>? PortalMenu { get; set; }
     public List<string> Toasts { get; } = new();
     public List<Fx> Fx { get; } = new();
     public List<int> ChangedTiles { get; } = new();
     public (int Id, string Name)? Victor { get; private set; }
 
-    public WeaponType LeftWeapon => L < Weapons.Count ? Weapons[L].Type : WeaponType.None;
-    public WeaponType RightWeapon => R < Weapons.Count ? Weapons[R].Type : WeaponType.None;
+    public WeaponType LeftWeapon => Bag.Hand(0)?.Type ?? WeaponType.None;
+    public WeaponType RightWeapon => Bag.Hand(1)?.Type ?? WeaponType.None;
 
     public void Tick(Btn buttons, float aim)
     {
@@ -121,10 +117,13 @@ public sealed class GameClient
         PlayerMove.Step(ref _move, f, Room!.Grid, Room.Gates, Abilities);
     }
 
-    public void Equip(int index, bool left) => Send(new PacketWriter(Ask.Equip).U8(index).Bool(left));
+    public void MoveItem(int id, Zone z, int x, int y, int rot) => Send(new PacketWriter(Ask.Move).U8(id).U8((int)z).U8(x).U8(y).U8(rot));
+    public void UseItem(int id) => Send(new PacketWriter(Ask.Use).U8(id));
+    public void Spawn(PickupKind kind, int sub) => Send(new PacketWriter(Ask.Spawn).U8((int)kind).U8(sub));
+    public void SelectLayout(int layout) => Send(new PacketWriter(Ask.Layout).U8(layout));
+    public void ScrollLayout(int dir) => Send(new PacketWriter(Ask.Scroll).Bool(dir > 0));
     public void Craft(int recipe) => Send(new PacketWriter(Ask.Craft).U8(recipe));
-    public void Discard(int index) => Send(new PacketWriter(Ask.Discard).U8(index));
-    public void Travel(int world, int room) => Send(new PacketWriter(Ask.Travel).U16(world).U16(room));
+    public void Discard(int id) => Send(new PacketWriter(Ask.Discard).U8(id));
     void Send(PacketWriter w) => _net.Send(Protocol.ServerPeer, w.Done(), true);
     public void Close() => _net.Close();
 
@@ -163,7 +162,13 @@ public sealed class GameClient
             case Op.Inventory: ReadInventory(r); break;
             case Op.Map: ReadMap(r); break;
             case Op.Marker:
-                Markers[r.U16()] = new() { (r.I16(), r.I16(), true), (r.I16(), r.I16(), false) };
+                int marked = r.U16();
+                Markers[marked] = new();
+                for (int i = 0, n = r.U8(); i < n; i++)
+                {
+                    var kind = (RoomKind)r.U8();
+                    Markers[marked].Add((r.I16(), r.I16(), kind));
+                }
                 break;
             case Op.Roster:
                 Roster.Clear();
@@ -171,11 +176,6 @@ public sealed class GameClient
                     Roster.Add(new RosterEntry(r.U8(), r.Str(), r.U16(), r.U16(), r.U8(), r.U8(), r.U8()));
                 break;
             case Op.Toast: Toasts.Add(r.Str()); break;
-            case Op.Portals:
-                var list = new List<PortalEntry>();
-                for (int i = 0, n = r.U8(); i < n; i++) list.Add(new PortalEntry(r.U16(), r.U16(), r.U8(), r.U16(), r.Bool(), r.Str()));
-                PortalMenu = list;
-                break;
             case Op.Died:
                 KilledBy = r.Str();
                 (Alive, Hp) = (false, 0);
@@ -217,7 +217,6 @@ public sealed class GameClient
             for (int k = 0; k < run && i < grid.Cells.Length; k++) grid.Cells[i++] = c;
         }
         Room = new ClientRoom { Serial = serial, SelfId = self, World = world, Id = id, Ring = ring, Kind = kind, Theme = theme, Grid = grid, Gates = gates };
-        PortalMenu = null;
         KilledBy = null;
         ChangedTiles.Clear();
         Fx.Clear();
@@ -248,12 +247,13 @@ public sealed class GameClient
         var m = new MoveState
         {
             Pos = r.V2(), Vel = r.V2(), DashDir = r.V2(), Coyote = r.F32(), Buffer = r.F32(), DashTime = r.F32(), DashCool = r.F32(),
-            DropTime = r.F32(), Face = (sbyte)(r.U8() - 1), Wall = (sbyte)(r.U8() - 1), AirJumps = r.U8(), Ground = r.Bool(), Prev = (Btn)r.U16(),
+            DropTime = r.F32(), Face = (sbyte)(r.U8() - 1), Wall = (sbyte)(r.U8() - 1), Kicked = (sbyte)(r.U8() - 1), AirJumps = r.U8(), Ground = r.Bool(), Climb = r.Bool(), Prev = (Btn)r.U16(),
         };
         Hp = r.F32();
         MaxHp = r.F32();
         Stunned = r.Bool();
         Scoped = r.Bool();
+        Breath = r.U8() / 255f;
         LeftHand = new HandView(r.U8(), r.U8() / 255f, r.U8() / 255f, r.Bool());
         RightHand = new HandView(r.U8(), r.U8() / 255f, r.U8() / 255f, r.Bool());
 
@@ -276,7 +276,7 @@ public sealed class GameClient
             g.Vel = pos - g.NextPos;
             g.NextPos = pos;
             if (g.Seen == 0) g.Pos = pos;
-            g.Flags = (EntFlags)r.U8();
+            g.Flags = (EntFlags)r.U16();
             g.Anim = r.U8();
             float hp = r.U8() / 255f;
             if (g.Seen != 0 && hp < g.Hp - 0.002f) g.HurtFlash = 0.08f;
@@ -295,12 +295,19 @@ public sealed class GameClient
     void ReadInventory(PacketReader r)
     {
         Abilities = r.U8();
-        L = r.U8();
-        R = r.U8();
-        Weapons.Clear();
-        for (int i = 0, n = r.U8(); i < n; i++) Weapons.Add(((WeaponType)r.U8(), r.U8()));
-        for (int i = 0; i < Ingredients.Length; i++) Ingredients[i] = r.U16();
-        for (int i = 0; i < Modules.Length; i++) Modules[i] = r.U8();
+        Bag.Items.Clear();
+        for (int i = 0, n = r.U8(); i < n; i++)
+        {
+            var item = new Item { Id = r.U8(), Kind = (PickupKind)r.U8(), Sub = r.U8(), Count = r.U8() };
+            int level = r.U8();
+            float condition = r.U8() / 255f;
+            (item.Zone, item.X, item.Y, item.Rot) = ((Zone)r.U8(), r.U8(), r.U8(), r.U8());
+            if (item.Kind == PickupKind.Weapon) item.Weapon = new Weapon((WeaponType)item.Sub, level) { Condition = condition };
+            Bag.Items.Add(item);
+        }
+        Bag.Layout = Math.Min(r.U8(), (byte)(Inventory.Layouts - 1));
+        for (int k = 0; k < Inventory.Layouts; k++) Bag.SetLayout(k, Bag.Find(r.U8()), Bag.Find(r.U8()));
+        BagVersion++;
     }
 
     void ReadMap(PacketReader r)
@@ -310,13 +317,12 @@ public sealed class GameClient
         for (int i = 0, n = r.U8(); i < n; i++)
         {
             int id = r.U16(), x = r.I16(), y = r.I16(), cw = r.U8(), ch = r.U8();
-            bool seen = r.Bool();
             int ring = r.U8();
             var kind = (RoomKind)r.U8();
             var theme = (Theme)r.U8();
             var exits = new ExitView[r.U8()];
-            for (int k = 0; k < exits.Length; k++) exits[k] = new ExitView((Side)r.U8(), r.I16(), r.I16(), (Ability)r.U8());
-            map[id] = new RoomView(id, x, y, cw, ch, seen, ring, kind, theme, exits);
+            for (int k = 0; k < exits.Length; k++) exits[k] = new ExitView((Side)r.U8(), r.I16(), r.I16(), (Ability)r.U8(), r.Bool());
+            map[id] = new RoomView(id, x, y, cw, ch, ring, kind, theme, exits);
         }
     }
 }

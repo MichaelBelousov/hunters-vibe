@@ -7,6 +7,15 @@ public static class Ui
     public static readonly Color Ink = new(0.86f, 0.9f, 0.96f), Dim = new(0.5f, 0.56f, 0.68f), Gold = new(1, 0.76f, 0.32f), Bad = new(1, 0.42f, 0.36f);
     static Theme? _theme;
 
+    /// Green when new, through amber, to red just before it breaks.
+    public static Color WearColor(float k) => Color.FromHsv(Math.Clamp(k, 0, 1) * 0.34f, 0.78f, 0.92f);
+
+    public static void Wear(CanvasItem on, Vector2 at, float width, float k, float alpha = 1)
+    {
+        on.DrawRect(new Rect2(at, new Vector2(width, 2)), new Color(0.02f, 0.02f, 0.04f, alpha));
+        on.DrawRect(new Rect2(at, new Vector2(MathF.Ceiling(width * Math.Clamp(k, 0, 1)), 2)), new Color(WearColor(k), alpha));
+    }
+
     static StyleBoxFlat Box(Color fill, Color line, int pad = 3) => new()
     {
         BgColor = fill, BorderColor = line, BorderWidthBottom = 1, BorderWidthLeft = 1, BorderWidthRight = 1, BorderWidthTop = 1,
