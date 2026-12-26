@@ -29,6 +29,8 @@ public partial class ClientNode : Node
     public bool Paused => _panelName is "menu" or "controls";
     public bool ConsoleOpen => _console != null;
     public DebugHud? Debug => _debug;
+    /// The server, if it runs in this game. Only for cheats.
+    public LocalServer? Hosted { get; set; }
     public event Action<string>? Left;
 
     public ClientNode(string host, int port, string name)
@@ -83,6 +85,7 @@ public partial class ClientNode : Node
     public override void _Process(double delta)
     {
         View.Frozen = Paused;
+        Game.Show((float)Engine.GetPhysicsInterpolationFraction());
         if (!Paused) View.Mouse = Input_.Mouse;
         Sounds.Advance((float)delta);
         View.Advance((float)delta);
@@ -133,7 +136,17 @@ public partial class ClientNode : Node
                 ToggleDebug();
                 ToggleConsole();
                 return "";
-            case "/help": return "/debug  SHOW OR HIDE THE ITEM SPAWN LIST";
+            case "/meatballs":
+                if (Hosted == null) return "ONLY WORKS IN A GAME YOU HOST";
+                if (!Game.Alive) return "NOT NOW";
+                foreach (int x in new[] { 130, -130, 0 })
+                {
+                    if (!Hosted.Summon(Game.Slot, Game.Move.Pos + new System.Numerics.Vector2(x, 0))) continue;
+                    ToggleConsole();
+                    return "";
+                }
+                return "NO ROOM FOR IT HERE, OR IT IS DEAD IN THIS WORLD";
+            case "/help": return "/debug  SHOW OR HIDE THE ITEM SPAWN LIST    /meatballs  BRING IT HERE";
             default: return "UNKNOWN COMMAND. TRY /help";
         }
     }

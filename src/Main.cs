@@ -77,7 +77,7 @@ public partial class Main : Node
         _menu?.QueueFree();
         _menu = null;
         Input.MouseMode = Input.MouseModeEnum.Hidden;
-        _client = new ClientNode(address, port, _name) { Name = "Client" };
+        _client = new ClientNode(address, port, _name) { Name = "Client", Hosted = _server?.Game };
         _client.Left += why => Callable.From(() => Return(why)).CallDeferred();
         AddChild(_client);
     }

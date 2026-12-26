@@ -13,9 +13,44 @@ public sealed class Ghost
     public byte Sub, Anim, A, B;
     public EntFlags Flags;
     public float Hp, Angle;
-    public Vector2 Pos, PrevPos, NextPos, Vel;
+    /// Where to draw it, and how far it goes between two updates.
+    public Vector2 Pos, Vel;
     public uint Seen;
     public float Age, HurtFlash;
+    /// Between updates that are further apart than this many ticks it was at rest.
+    const int Rest = 6, Kept = 5;
+    readonly List<(double At, Vector2 Pos)> _path = new();
+    Vector2 _was, _now;
+
+    internal void Arrive(uint tick, Vector2 pos)
+    {
+        if (_path.Count > 0)
+        {
+            var (at, last) = _path[^1];
+            Vel = (pos - last) / (float)Math.Max(1, tick - at) * 2.5f;
+            if (Vector2.Distance(pos, last) > 64) _path.Clear();
+            else if (tick - at > Rest)
+            {
+                _path.Clear();
+                _path.Add((tick - GameClient.Behind, _now));
+            }
+        }
+        if (_path.Count == 0) _was = _now = Pos = pos;
+        _path.Add((tick, pos));
+        if (_path.Count > Kept) _path.RemoveAt(0);
+    }
+
+    /// Moves on to where it was at a moment of the server's time.
+    internal void Follow(double clock)
+    {
+        _was = _now;
+        int i = _path.FindLastIndex(s => s.At <= clock);
+        if (i < 0) _now = _path[0].Pos;
+        else if (i == _path.Count - 1) _now = _path[i].Pos;
+        else _now = Vector2.Lerp(_path[i].Pos, _path[i + 1].Pos, (float)((clock - _path[i].At) / (_path[i + 1].At - _path[i].At)));
+    }
+
+    internal void Show(float part) => Pos = Vector2.Lerp(_was, _now, part);
 
     public bool Has(EntFlags f) => (Flags & f) != 0;
     public bool Left => Has(EntFlags.Left);
@@ -57,7 +92,12 @@ public sealed class GameClient
     uint _seq;
     /// The update being put together: its tick and which of its parts have come.
     uint _state, _parts;
-    float _sinceState;
+    /// The server's time, in ticks, that everything but the player is shown at. It runs behind the updates by more or less the
+    /// longest time between two of them, so there is always one to move toward.
+    double _clock;
+    internal const int Behind = 3;
+    Vector2 _was, _now;
+    bool _jumped;
     MoveState _move;
 
     public GameClient(ILink net, string name)
@@ -74,7 +114,10 @@ public sealed class GameClient
     public uint Slot => _slot;
     public ClientRoom? Room { get; private set; }
     public MoveState Move => _move;
+    /// What is left of the last corrections by the server, which are not shown all at once.
     public Vector2 Smoothing { get; private set; }
+    /// Where to draw the player.
+    public Vector2 Shown { get; private set; }
     public float Hp { get; private set; } = 100;
     public float MaxHp { get; private set; } = 100;
     public bool Alive { get; private set; }
@@ -129,14 +172,32 @@ public sealed class GameClient
         if (Room == null) return;
 
         Smoothing *= 0.8f;
-        _sinceState += PlayerMove.Dt;
-        float t = Math.Clamp(_sinceState / (2.5f * PlayerMove.Dt), 0, 1);
+        _was = _now;
+        _now = _move.Pos + Smoothing;
+        if (_jumped || Vector2.Distance(_was, _now) > 32) _was = _now;
+        _jumped = false;
+        _clock++;
         foreach (Ghost g in Room.Ghosts.Values)
         {
-            g.Pos = Vector2.Lerp(g.PrevPos, g.NextPos, t);
+            g.Follow(_clock);
             g.Age += PlayerMove.Dt;
             g.HurtFlash = MathF.Max(0, g.HurtFlash - PlayerMove.Dt);
         }
+        Show(1);
+    }
+
+    /// Puts everything where it is to be drawn this far, from 0 to 1, between the last tick but one and the last.
+    public void Show(float part)
+    {
+        Shown = Vector2.Lerp(_was, _now, part);
+        if (Room == null) return;
+        foreach (Ghost g in Room.Ghosts.Values) g.Show(part);
+    }
+
+    void Synchronize(uint tick)
+    {
+        double off = tick - Behind - _clock;
+        _clock += Math.Abs(off) > 8 ? off : off * 0.1;
     }
 
     void Greet()
@@ -358,6 +419,7 @@ public sealed class GameClient
         ChangedTiles.Clear();
         Fx.Clear();
         Alive = false;
+        _jumped = true;
     }
 
     void ReadTiles(WireReader r)
@@ -379,7 +441,11 @@ public sealed class GameClient
         uint tick = r.U32();
         int part = r.U8(), parts = r.U8();
         if (tick < _state || part >= Math.Min(parts, (byte)32)) return;
-        if (tick > _state) (_state, _parts, _sinceState) = (tick, 0, 0);
+        if (tick > _state)
+        {
+            (_state, _parts) = (tick, 0);
+            Synchronize(tick);
+        }
         if ((_parts & 1u << part) != 0) return;
         _parts |= 1u << part;
         if (part == 0) ReadSelf(ref r);
@@ -428,11 +494,7 @@ public sealed class GameClient
         if (!Room!.Ghosts.TryGetValue(id, out Ghost? g)) Room.Ghosts[id] = g = new Ghost { Id = id };
         g.Kind = (EntKind)r.U8();
         g.Sub = r.U8();
-        Vector2 pos = r.Spot();
-        g.PrevPos = g.Seen == 0 || Vector2.Distance(pos, g.Pos) > 64 ? pos : g.Pos;
-        g.Vel = pos - g.NextPos;
-        g.NextPos = pos;
-        if (g.Seen == 0) g.Pos = pos;
+        g.Arrive(tick, r.Spot());
         g.Flags = (EntFlags)r.U16();
         g.Anim = r.U8();
         float hp = r.Fraction();

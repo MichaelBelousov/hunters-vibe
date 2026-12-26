@@ -1110,7 +1110,6 @@ test "the unoxcyte is waiting in its lair, keeps its wounds and stays dead" {
     _ = g.room(0).hurt(g.room(0).resolve(.{ .uid = p.uid.? }).?, 9999, .energy, g.ent(0).ref(), .zero);
     try g.run(10);
     try testing.expect(p.dead);
-    try testing.expect(g.clients[0].said("KILLED THE UNOXCYTE"));
     try g.place(0, land, 0, null);
     try g.place(0, land, lair, null);
     try g.run(120);

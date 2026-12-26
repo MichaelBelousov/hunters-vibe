@@ -125,6 +125,36 @@ public class EngineTest
     }
 
     [TestCase]
+    public async Task WalkingDoesNotShakeTheBodyOnTheScreen()
+    {
+        using var rig = new Rig(1);
+        await rig.Joined();
+        WorldView view = rig.Clients[0].View;
+        uint slot = rig.Clients[0].Game.Slot;
+        rig.Game.ClearCreatures(slot);
+        rig.Game.Warp(slot, new V2(300, 480));
+        await rig.Ticks(60);
+        rig.Press(0, Key.D);
+        await rig.Ticks(60);
+        float from = view.SelfPos.X, was = 0, way = 0;
+        int frames = 0, turns = 0;
+        for (; frames < 2000 && view.SelfPos.X < from + 120; frames++)
+        {
+            await view.ToSignal(view.GetTree(), SceneTree.SignalName.ProcessFrame);
+            float at = view.SelfPixel.X;
+            if (frames > 0 && at != was)
+            {
+                if (way != 0 && MathF.Sign(at - was) != way) turns++;
+                way = MathF.Sign(at - was);
+            }
+            was = at;
+        }
+        rig.Press(0, Key.D, false);
+        AssertFloat(view.SelfPos.X).IsGreater(from + 100);
+        AssertInt(turns).OverrideFailureMessage($"went back and forth {turns} times in {frames} frames").IsLess(4);
+    }
+
+    [TestCase]
     public async Task KeysMoveOnlyTheClientThatPressedThem()
     {
         using var rig = new Rig(2);
@@ -214,6 +244,21 @@ public class EngineTest
         await rig.Ticks(6);
         rig.Click(0, MouseButton.Left, false);
         AssertInt(c.LeftHand.Mag).IsLess(12);
+    }
+
+    [TestCase]
+    public async Task TheConsoleBringsTheUnoxcyte()
+    {
+        using var rig = new Rig(1);
+        await rig.Joined();
+        ClientNode c = rig.Clients[0];
+        c.Hosted = rig.Game;
+        await rig.Tap(0, Key.Quoteleft);
+        foreach (char ch in "/meatballs") rig.Type(0, ch);
+        await rig.Ticks(2);
+        await rig.Tap(0, Key.Enter);
+        AssertBool(c.ConsoleOpen).IsFalse();
+        await rig.Until(() => c.Game.Room!.Ghosts.Values.Any(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte), "the unoxcyte to show up");
     }
 
     [TestCase]

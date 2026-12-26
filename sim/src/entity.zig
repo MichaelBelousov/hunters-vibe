@@ -181,7 +181,7 @@ pub const Ent = struct {
     pub const Data = union(enum) {
         none,
         /// Index into the room's players.
-        player: u8,
+        player: u16,
         creature: Creature,
         shot: Shot,
         pickup: Pickup,

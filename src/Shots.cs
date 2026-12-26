@@ -270,12 +270,50 @@ public partial class Shots : Node
             Warp(first.Pos + new V2(first.Pos.X < grid.W * 4 ? 40 : -40, 0));
             await Frames(16);
             await Save("lockdown");
+            await Frames(60);
+            await Save("lockdown_up");
             Gate door = _client.Game.Room.Gates.Where(g => g.Ability == Ability.Clearance).MaxBy(g => g.Y1 - g.Y0);
             Warp(new V2(door.X0 < 100 ? door.X1 + 20 : door.X0 - 20, door.Y1 - 12));
             await Frames(40);
             await Save("lockdown_door");
             break;
         }
+    }
+
+    /// Walks about at a high frame rate and counts how often what should glide goes back and forth on the screen.
+    async Task Motion()
+    {
+        Engine.MaxFps = 144;
+        await GoTo(n => n.Kind == RoomKind.Portal);
+        Warp(new V2(300, 480));
+        await Frames(60);
+        foreach (string way in new[] { "right", "left" })
+        {
+            Key(way, true);
+            await Frames(45);
+            var body = new List<float>();
+            var ground = new List<float>();
+            var shown = new List<float>();
+            ulong end = Time.GetTicksMsec() + 1500;
+            for (int i = 0; i < 2000 && Time.GetTicksMsec() < end; i++)
+            {
+                await ToSignal(RenderingServer.Singleton, RenderingServerInstance.SignalName.FramePostDraw);
+                body.Add(_client.View.SelfPixel.X);
+                ground.Add(_client.View.Position.X);
+                shown.Add(_client.View.SelfPos.X);
+            }
+            Key(way, false);
+            await Frames(30);
+            GD.Print($"motion {way}: {body.Count} frames, body on screen moved {Steps(body)} times and turned {Turns(body)}, ground turned {Turns(ground)}, player still in {body.Count - 1 - Steps(shown)} frames, x {shown[0]:0} to {shown[^1]:0}");
+        }
+    }
+
+    static int Steps(List<float> v) => v.Zip(v.Skip(1)).Count(p => p.First != p.Second);
+
+    static int Turns(List<float> v)
+    {
+        float[] steps = v.Zip(v.Skip(1)).Select(p => p.Second - p.First).Where(d => d != 0).ToArray();
+        return steps.Zip(steps.Skip(1)).Count(p => p.First > 0 != p.Second > 0);
     }
 
     bool Blob(Func<Ghost, bool> when) => _client.Game.Room!.Ghosts.Values.Any(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte && when(g));
@@ -291,6 +329,11 @@ public partial class Shots : Node
         Aim(330, 130);
         await Frames(30);
         await Save("portal");
+        if (OS.GetCmdlineUserArgs().Contains("--motion"))
+        {
+            await Motion();
+            return;
+        }
         await Hunt();
         if (OS.GetCmdlineUserArgs().Contains("--hunt")) return;
         await Feeding();

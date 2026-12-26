@@ -65,12 +65,16 @@ public partial class WorldView : Node2D
     Canvas _back = null!, _terrain = null!, _ents = null!, _glow = null!;
     Sprite2D _fluid = null!, _dark = null!;
     float _time, _shake, _fade;
-    Vector2 _cam;
+    /// The camera, the whole pixel it is drawn from, and how far that is from the player's.
+    Vector2 _cam, _origin, _lead;
+    readonly Dictionary<ushort, float> _strides = new();
     bool _snapCam = true;
 
     public WorldView(GameClient c) => _c = c;
     public Vector2 Mouse { get; set; }
-    public Vector2 CameraOrigin => _cam;
+    /// Where on the screen the player was last drawn.
+    public Vector2 SelfPixel { get; private set; }
+    public Vector2 CameraOrigin => _origin;
     /// Holds the camera still. Entering a new room still moves it there.
     public bool Frozen { get; set; }
 
@@ -152,6 +156,7 @@ public partial class WorldView : Node2D
             }
         _parts.Clear();
         _live.Clear();
+        _strides.Clear();
         _snapCam = true;
         _fade = 1;
     }
@@ -198,7 +203,7 @@ public partial class WorldView : Node2D
         UploadCells();
     }
 
-    public Vector2 SelfPos => G(_c.Move.Pos + _c.Smoothing);
+    public Vector2 SelfPos => G(_c.Shown);
 
     public void Advance(float dt)
     {
@@ -220,7 +225,11 @@ public partial class WorldView : Node2D
             if (p.Life <= 0) _parts.RemoveAt(i);
         }
         AmbientParticles();
+        foreach (Ghost g in _room!.Ghosts.Values)
+            if (g.Kind == EntKind.Creature)
+                _strides[g.Id] = _strides.GetValueOrDefault(g.Id) + dt * (SpeciesInfo.Of((Species)g.Sub).Flies ? 1.3f : MathF.Min(1.6f, 0.35f + g.Vel.Length() * 0.5f));
         MoveCamera(dt);
+        SelfPixel = SelfPos.Round() - _origin;
         Illuminate();
         foreach (Canvas c in new[] { _back, _terrain, _ents, _glow }) c.QueueRedraw();
     }
@@ -233,11 +242,29 @@ public partial class WorldView : Node2D
         Vector2 goal = (_c.Alive ? SelfPos : _cam + View / 2) + (_c.Alive ? look : Vector2.Zero) - View / 2;
         goal.X = size.X <= View.X ? (size.X - View.X) / 2 : Math.Clamp(goal.X, 0, size.X - View.X);
         goal.Y = size.Y <= View.Y ? (size.Y - View.Y) / 2 : Math.Clamp(goal.Y, 0, size.Y - View.Y);
+        Vector2 before = _cam;
         _cam = _snapCam ? goal : _cam.Lerp(goal, 1 - MathF.Exp(-10 * dt));
+        if (_snapCam || !_c.Alive) (_origin, _lead) = (_cam.Round(), (_cam - SelfPos).Round());
+        else
+            for (int i = 0; i < 2; i++)
+            {
+                float pixel = Scroll(_cam[i], _cam[i] - before[i], SelfPos[i], _origin[i], i);
+                _origin[i] = size[i] <= View[i] ? pixel : Math.Clamp(pixel, 0, size[i] - View[i]);
+            }
         if (_c.Alive) _snapCam = false;
         _shake = MathF.Max(0, _shake - dt * 14);
         var j = new Vector2(_rand.NextSingle() - 0.5f, _rand.NextSingle() - 0.5f) * _shake;
-        Position = -(_cam + j).Round();
+        Position = -(_origin + j.Round());
+    }
+
+    /// Scrolls in step with the player, who would otherwise shake by a pixel whenever the two round differently, but never
+    /// against the way the camera is going.
+    float Scroll(float cam, float by, float self, float at, int axis)
+    {
+        const float slack = 0.75f, stray = 1.5f;
+        if (MathF.Abs(cam - self - _lead[axis]) > slack) _lead[axis] = MathF.Round(cam - self);
+        float next = MathF.Round(self) + _lead[axis];
+        return (next - at) * by <= 0 && MathF.Abs(at - cam) <= stray ? at : next;
     }
 
     void Illuminate()
@@ -264,7 +291,7 @@ public partial class WorldView : Node2D
                     _light.Add(p, (Species)g.Sub == Species.VoltJelly ? new Color(0.5f, 0.8f, 1) : new Color(1, 0.55f, 0.2f), 0.7f);
                     break;
                 case EntKind.Creature when (Species)g.Sub == Species.Unoxcyte: _light.Add(p, new Color(1, 0.42f, 0.36f), 1.1f); break;
-                case EntKind.Lock: _light.Add(p, new Color(1, 0.3f, 0.25f), 0.7f + 0.3f * MathF.Sin(_time * 8)); break;
+                case EntKind.Lock: _light.Add(p, new Color(1, 0.16f, 0.13f), (1.25f + 0.35f * MathF.Sin(_time * 5)) * g.Anim / 255f); break;
                 case EntKind.Boss: _light.Add(p, new Color(1, 0.6f, 0.35f), 1.1f); break;
                 case EntKind.Bank: _light.Add(p, new Color(1, 0.8f, 0.6f), 0.7f); break;
             }
@@ -364,6 +391,11 @@ public partial class WorldView : Node2D
                 for (int i = -1; i <= 1; i += 2) Burst(back + new Vector2(i * 3, 0), 1, 14, _rand.Next(2) == 0 ? Hot : new Color(1, 0.4f, 0.15f), 0.3f, 60, true, 2, new Vector2(0, 150));
             }
             if (g.Kind == EntKind.Shot && (ShotKind)g.Sub == ShotKind.Flame) Burst(p, 1, 18, _rand.Next(2) == 0 ? Hot : new Color(1, 0.4f, 0.15f), 0.35f, -120, true, 3);
+            if (g.Kind == EntKind.Lock && g.Anim < 255)
+            {
+                _shake = MathF.Max(_shake, 2.5f);
+                Burst(p + new Vector2(R(-9, 9), 9), 1, 55, _rand.Next(3) == 0 ? Hot : Smoke, 0.5f, 200, _rand.Next(3) == 0, 2, new Vector2(0, -45));
+            }
             if (IsBlob(g) && (AiState)g.Anim == AiState.Attack && _rand.Next(2) == 0)
             {
                 Vector2 dir = Vector2.FromAngle(g.Angle), from = p + dir * R(50, 95) + dir.Orthogonal() * R(-34, 34);
@@ -529,7 +561,8 @@ public partial class WorldView : Node2D
     void PaintLockTerminal(Canvas n, Ghost g, Vector2 p)
     {
         Pic pic = SpriteBank.Prop(EntKind.Lock, (int)(_time * 4) % 2);
-        float up = MathF.Round(pic.Tex.GetHeight() * (g.Anim / 255f));
+        // Bursts out, then settles.
+        float up = MathF.Round(pic.Tex.GetHeight() * (1 - MathF.Pow(1 - g.Anim / 255f, 3)));
         Vector2 at = p.Round() - pic.Pivot + new Vector2(0, pic.Tex.GetHeight() - up);
         n.DrawTextureRectRegion(pic.Tex, new Rect2(at, new Vector2(pic.Tex.GetWidth(), up)), new Rect2(0, 0, pic.Tex.GetWidth(), up), Flash(g));
         if (g.Hp < 0.995f) Bar(n, p - new Vector2(8, 20), 16, g.Hp, new Color(1, 0.4f, 0.3f));
@@ -541,7 +574,7 @@ public partial class WorldView : Node2D
     {
         bool self = g.Id == _room!.SelfId;
         Vector2 p = self ? SelfPos : G(g.Pos);
-        float aim = self ? (Mouse + _cam - p).Angle() : g.Angle;
+        float aim = self ? (Mouse + _origin - p).Angle() : g.Angle;
         bool left = MathF.Cos(aim) < 0;
         int anim = g.Anim;
         if (self)
@@ -587,9 +620,8 @@ public partial class WorldView : Node2D
         Color mod = Flash(g);
         if (s == Species.Stalker && hidden) mod = new Color(0.7f, 0.9f, 1, 0.13f + 0.05f * MathF.Sin(t * 5));
         if (g.Has(EntFlags.Elite)) mod = mod.Blend(new Color(1, 0.45f, 0.35f, 0.25f));
-        float rate = MathF.Min(1.6f, 0.35f + g.Vel.Length() * 0.5f);
         bool flies = SpeciesInfo.Of(s).Flies;
-        Stamp(n, SpriteBank.Creature(s, g.Anim, flies ? t * 1.3f : t * rate), p, g.Left, mod, 0, g.Has(EntFlags.Elite) ? 1.35f : 1);
+        Stamp(n, SpriteBank.Creature(s, g.Anim, g.Id * 0.37f + _strides.GetValueOrDefault(g.Id)), p, g.Left, mod, 0, g.Has(EntFlags.Elite) ? 1.35f : 1);
         if (g.Hp < 0.995f && !hidden) Bar(n, p - new Vector2(8, SpeciesInfo.Of(s).HalfH + 9), 16, g.Hp, new Color(0.95f, 0.75f, 0.3f));
         if (g.Has(EntFlags.Fed) && !hidden) Heart(n, p - new Vector2(0, SpeciesInfo.Of(s).HalfH + 16 + MathF.Round(MathF.Sin(t * 2))));
     }
@@ -735,6 +767,13 @@ public partial class WorldView : Node2D
                 if ((s is ShotKind.Bomb or ShotKind.Mine && (int)(g.Age * 5) % 2 == 0) || (s == ShotKind.Grenade && g.Anim == 1 && (int)(g.Age * 16) % 2 == 0)) n.DrawRect(new Rect2(p.Round() - Vector2.One, new Vector2(2, 2)), new Color(1, 0.3f, 0.25f));
             }
             else if (g.Has(EntFlags.Frozen)) PaintIce(n, g.Id == _room.SelfId ? SelfPos : p, g.Kind == EntKind.Player ? new Vector2(8, 12) : IsBlob(g) ? new Vector2(g.A, g.B) : new Vector2(SpeciesInfo.Of((Species)g.Sub).HalfW + 3, SpeciesInfo.Of((Species)g.Sub).HalfH + 3));
+            else if (g.Kind == EntKind.Lock && g.Anim > 100)
+            {
+                float beat = 0.6f + 0.4f * MathF.Sin(_time * 5);
+                Vector2 lens = p.Round() - new Vector2(0, 5);
+                for (int i = 0; i < 4; i++) n.DrawCircle(lens, 4 + i * 4 + beat * 2, new Color(1, 0.1f, 0.08f, 0.2f * beat));
+                n.DrawCircle(lens, 2.5f, new Color(1, 0.35f + 0.4f * beat, 0.3f + 0.3f * beat));
+            }
             else if (g.Kind == EntKind.Portal)
                 n.Text(p + new Vector2(0, 69), g.Sub == (int)PortalState.Off ? "---" : $"{g.A | g.B << 8:000}", new Color(1, 0.72f, 0.3f), HorizontalAlignment.Center);
         }

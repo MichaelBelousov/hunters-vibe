@@ -60,7 +60,7 @@ pub const Options = struct {
     seed: u64,
     /// Most entities at once, players included.
     max_ents: u16 = 256,
-    max_players: u8 = 8,
+    max_players: u16 = 8,
 };
 
 /// A player between rooms.

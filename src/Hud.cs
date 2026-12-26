@@ -56,7 +56,7 @@ public partial class Hud : Control
 
     void DrawGains()
     {
-        Vector2 at = (_view.SelfPos - _view.CameraOrigin).Round() - new Vector2(0, 16);
+        Vector2 at = _view.SelfPixel - new Vector2(0, 16);
         int line = 0;
         foreach (string text in Gains)
         {
@@ -107,14 +107,11 @@ public partial class Hud : Control
         float kx = 66;
         for (int a = (int)Ability.RedKey; a <= (int)Ability.WhiteKey; a++)
         {
-            int pieces = _c.Bag.Items.Count(i => i.Kind == PickupKind.Part && ItemInfo.KeyOf(i.Sub) == (Ability)a);
+            bool begun = _c.Bag.Items.Any(i => i.Kind == PickupKind.Part && ItemInfo.KeyOf(i.Sub) == (Ability)a);
             bool whole = PlayerMove.Has(_c.Abilities, (Ability)a);
-            if (!whole && pieces == 0) continue;
+            if (!whole && !begun) continue;
             DrawTexture(SpriteBank.Pickup(PickupKind.Ability, a).Tex, new Vector2(kx, 21), new Color(1, 1, 1, whole ? 1 : 0.35f));
             kx += 17;
-            if (whole) continue;
-            this.Text(new Vector2(kx, 32), $"{pieces}/3", Ui.Ink);
-            kx += 20;
         }
         int kits = _c.Bag.Count(PickupKind.Medkit, 0);
         DrawTexture(SpriteBank.Pickup(PickupKind.Medkit, 0).Tex, new Vector2(4, 34), new Color(1, 1, 1, kits > 0 ? 1 : 0.35f));
@@ -127,7 +124,7 @@ public partial class Hud : Control
         for (int i = 0; i < _toasts.Count; i++)
         {
             var (t, age) = _toasts[i];
-            this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core || _c.Room.Ghosts.Values.Any(g => g.Kind == EntKind.Lock || (g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte)) ? 42 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
+            this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core ? 36 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
         }
         if (_c.Alive) DrawGains();
         Prompt();
@@ -148,7 +145,6 @@ public partial class Hud : Control
             DrawRect(new Rect2(Vector2.Zero, WorldView.View), new Color(0.02f, 0.02f, 0.05f, 0.88f));
             DrawMap(new Rect2(20, 26, 440, 222), true);
             this.Text(new Vector2(240, 18), "SURVEY MAP", Ui.Gold, HorizontalAlignment.Center);
-            this.Text(new Vector2(240, 262), "P PORTAL  G GENERATOR  S SECURITY  V VAULT  C CACHE  GOLD: UNTRIED DOOR", Ui.Dim, HorizontalAlignment.Center);
         }
         DrawCross();
     }
@@ -220,7 +216,7 @@ public partial class Hud : Control
                 _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"{use} {WeaponInfo.Of((WeaponType)best.A).Name}" : $"{use} {ItemInfo.Name((PickupKind)best.Sub, best.A)}",
             };
             if (best.Kind == EntKind.Portal && (PortalState)best.Sub == PortalState.Off) sub = "FIND THE GENERATOR ROOM";
-            if (best.Kind == EntKind.Generator && best.Sub == 0) sub = "OPENS THE CORE DOOR AND YOUR PORTALS. HUNTERS CAN COME THROUGH";
+            if (best.Kind == EntKind.Generator && best.Sub == 0) sub = "OPENS THE CORE DOOR AND YOUR PORTALS";
             if (best.Kind == EntKind.Pickup && (PickupKind)best.Sub == PickupKind.Weapon)
             {
                 WeaponInfo w = WeaponInfo.Of((WeaponType)best.A);
@@ -239,32 +235,17 @@ public partial class Hud : Control
                 gated = true;
                 text = $"LOCKED: NEEDS {AbilityInfo.Name(g.Ability)}";
                 if (g.Ability == Ability.CorePower) text = "CORE DOOR LOCKED: NO POWER";
-                sub = g.Ability == Ability.CorePower ? "START THE GENERATOR, FAR AROUND THE OUTER RING" : "MADE OF THREE PIECES. TERMINALS SHOW WHERE THEY ARE";
+                sub = g.Ability == Ability.CorePower ? "START THE GENERATOR" : null;
             }
-        if (shut && !gated)
-        {
-            text = "DOOR SHUT: LOCKDOWN";
-            sub = "DESTROY THE SECURITY TERMINALS";
-        }
-        if (_c.Move.Held)
-        {
-            text = _time % 0.4f < 0.28f ? "HELD FAST" : "";
-            sub = "KEEP ATTACKING TO BREAK FREE";
-        }
+        if (shut && !gated) (text, sub) = ("LOCKDOWN", null);
         if (text != null) this.Text(new Vector2(240, 218), text, Ui.Ink, HorizontalAlignment.Center);
         if (sub != null) this.Text(new Vector2(240, 228), sub, Ui.Dim, HorizontalAlignment.Center);
     }
 
     void BossBar()
     {
-        int locks = _c.Room!.Ghosts.Values.Count(g => g.Kind == EntKind.Lock);
-        if (locks > 0) this.Text(new Vector2(240, 12), $"LOCKDOWN: {locks} TERMINAL{(locks == 1 ? "" : "S")} LEFT", Ui.Bad, HorizontalAlignment.Center);
-        if (_c.Room.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte) is { } blob)
-        {
-            float y = locks > 0 ? 24 : 12;
-            this.Text(new Vector2(240, y), "UNOXCYTE", Ui.Bad, HorizontalAlignment.Center);
-            Meter(new Vector2(150, y + 4), new Vector2(180, 4), blob.Hp, new Color(0.85f, 0.3f, 0.34f));
-        }
+        if (_c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte) is { } blob)
+            Meter(new Vector2(150, 8), new Vector2(180, 4), blob.Hp, new Color(0.85f, 0.3f, 0.34f));
         Ghost? b = _c.Room.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Boss);
         if (b == null) return;
         bool asleep = b.Anim == (int)BossMove.Dormant;
@@ -304,11 +285,6 @@ public partial class Hud : Control
             if (!rect.HasArea()) continue;
             Color c = RoomColor(r);
             DrawRect(rect, r.Id == here.Id ? c.Lightened(0.25f) : c);
-            string mark = r.Kind switch
-            {
-                RoomKind.Portal => "P", RoomKind.Vault => "V", RoomKind.Generator => "G", RoomKind.Security => "S", RoomKind.Cache => "C", RoomKind.Core => "!", _ => "",
-            };
-            if (big) this.Text(rect.GetCenter() + new Vector2(0, 4), mark, Colors.White, HorizontalAlignment.Center);
         }
         foreach (RoomView r in rooms.Values)
             foreach (ExitView e in r.Exits)
@@ -327,12 +303,12 @@ public partial class Hud : Control
                 Vector2 c = origin + (new Vector2(x, y) + new Vector2(0.5f, 0.5f)) * cell;
                 if (area.Grow(-3).HasPoint(c)) DrawColoredPolygon(new[] { c + Vector2.Up * 3, c + Vector2.Right * 3, c + Vector2.Down * 3, c + Vector2.Left * 3 }, kind switch { RoomKind.Vault => Ui.Gold, RoomKind.Security => Ui.Ink, _ => new Color(0.75f, 0.5f, 1) });
             }
-        foreach (var (who, x, y) in _c.Radar)
+        foreach (var (_, x, y) in _c.Radar)
         {
             Vector2 c = (origin + new Vector2(x, y) * cell).Clamp(area.Position + new Vector2(3, 3), area.End - new Vector2(3, 3)).Round();
-            Color col = who == 0 ? new Color(1, 0.35f, 0.4f) : new Color(1, 0.72f, 0.25f);
+            var col = new Color(1, 0.2f, 0.22f);
             DrawArc(c, 2 + _time % 1 * 5, 0, MathF.Tau, 12, new Color(col, 1 - _time % 1));
-            DrawRect(new Rect2(c - (who == 0 ? new Vector2(2, 2) : Vector2.One), who == 0 ? new Vector2(4, 4) : new Vector2(3, 3)), col);
+            DrawRect(new Rect2(c - Vector2.One, new Vector2(3, 3)), col);
         }
         Vector2 me = (origin + cellPos * cell).Round();
         if (_time % 0.8f < 0.55f) DrawRect(new Rect2(me - Vector2.One, new Vector2(3, 3)), Colors.White);

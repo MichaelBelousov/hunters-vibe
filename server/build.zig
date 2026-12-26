@@ -31,6 +31,13 @@ pub fn build(b: *std.Build) void {
     load.stdio = .inherit;
     b.step("load", "Play against a server with thousands of simulated players: [--help]").dependOn(&load.step);
 
+    const crowd_module = module(b, "test/load/crowd.zig", target, .safe, fast_sim);
+    crowd_module.addImport("udp", module(b, "src/Udp.zig", target, .safe, fast_sim));
+    const crowd = b.addRunArtifact(b.addExecutable(.{ .name = "bounty-crowd", .root_module = crowd_module }));
+    crowd.addPassthruArgs();
+    crowd.stdio = .inherit;
+    b.step("crowd", "Measure the traffic of one room full of players shooting: [--help]").dependOn(&crowd.step);
+
     const tests = b.addTest(.{ .root_module = module(b, "src/Server.zig", target, optimize, sim) });
     const test_step = b.step("test", "Run tests");
     test_step.dependOn(&b.addRunArtifact(tests).step);
@@ -38,6 +45,7 @@ pub fn build(b: *std.Build) void {
         const udp = b.addTest(.{ .root_module = module(b, "src/Udp.zig", target, optimize, sim) });
         test_step.dependOn(&b.addRunArtifact(udp).step);
         test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = load_module })).step);
+        test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = crowd_module })).step);
     }
 }
 

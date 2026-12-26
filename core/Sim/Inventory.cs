@@ -47,16 +47,9 @@ public static class ItemInfo
     {
         PickupKind.Weapon => WeaponInfo.Of((WeaponType)sub).Hint,
         PickupKind.Ability => AbilityInfo.Hint((Ability)sub),
-        PickupKind.Ingredient => (Ingredient)sub switch
-        {
-            Ingredient.Biomass => "for crafting. drop it to calm most beasts",
-            Ingredient.Chitin => "for crafting. skitters, burrowers and eels eat it",
-            Ingredient.Volatile => "for crafting. emberbacks eat it",
-            Ingredient.Crystal => "for crafting. rimewings eat it",
-            _ => "for crafting. volt jellies eat it",
-        },
+        PickupKind.Ingredient => "for crafting",
         PickupKind.Medkit => "heals 45. press H or right click",
-        PickupKind.Part => "three different ones make the card",
+        PickupKind.Part => "",
         _ => (Module)sub switch
         {
             Module.Vital => "+20 health while worn", Module.Overclock => "fire 10% faster while worn",

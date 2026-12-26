@@ -1,7 +1,7 @@
 //! A UDP socket on io_uring, for one thread. The kernel moves datagrams out of the socket into buffers of ours whenever
 //! they come, also during a long tick, and sends go out in batches.
 const std = @import("std");
-const protocol = @import("protocol.zig");
+pub const protocol = @import("protocol.zig");
 const linux = std.os.linux;
 const IoUring = linux.IoUring;
 const Address = std.Io.net.IpAddress;

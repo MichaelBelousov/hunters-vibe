@@ -624,7 +624,7 @@ fn readTerminal(m: *Match, s: *Seat) void {
         w.place(t.parts[k]);
     }
     s.stream.send(w.written());
-    m.shout(s, "SURVEY: VAULT{s}{s} MARKED", .{ if (here) "" else ", PORTAL", if (part == null) "" else ", KEYCARD PIECE" });
+    m.shout(s, "SURVEY: VAULT{s}{s} MARKED", .{ if (here) "" else ", PORTAL", if (part == null) "" else ", KEYCARD" });
 }
 
 /// Hands a player to the neighbouring room once their centre passes a doorway.
@@ -852,10 +852,7 @@ fn handleEvents(m: *Match, r: *Room, l: *Land) void {
     for (r.events.slice()) |e| switch (e.kind) {
         .player_died => m.playerDied(m.seatOfLife(e.who) orelse continue, if (e.killer.eql(e.who)) .none else e.killer),
         .boss_died => m.bossDied(l),
-        .unoxcyte_died => {
-            l.prowler.dead = true;
-            if (m.seatOfLife(e.killer)) |s| m.shoutAll("{s} KILLED THE UNOXCYTE", .{s.name()});
-        },
+        .unoxcyte_died => l.prowler.dead = true,
     };
     r.events.len = 0;
 }

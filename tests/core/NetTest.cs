@@ -145,6 +145,28 @@ public class NetTest
         AssertBool(held).IsTrue();
     }
 
+    [TestCase(0, 0)]
+    [TestCase(4, 0)]
+    public void OthersMoveAtAnEvenPace(int latency, int jitter)
+    {
+        using var rig = new Rig(1, latency, 0, jitter);
+        GameClient c = rig.Clients[0];
+        rig.Server.ClearCreatures(c.Slot);
+        rig.Held[0] = Btn.Right;
+        rig.Run(40);
+        // The player's own ghost comes from the server like anyone else's.
+        Ghost self = c.Room!.Ghosts[c.Room.SelfId];
+        var steps = new List<float>();
+        for (int i = 0; i < 60; i++)
+        {
+            float x = self.Pos.X;
+            rig.Run(1);
+            steps.Add(self.Pos.X - x);
+        }
+        AssertFloat(steps.Average()).IsGreater(1);
+        AssertFloat(steps.Max() - steps.Min()).OverrideFailureMessage(string.Join(" ", steps.Select(s => s.ToString("0.00")))).IsLess(0.4f);
+    }
+
     [TestCase]
     public void EachPlayerStartsInTheirOwnWorld()
     {

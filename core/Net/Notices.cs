@@ -27,7 +27,7 @@ static class Notices
             NoticeKind.BossAwake => "THE LEDGER IS AWAKE",
             NoticeKind.BossOpen => "SHUTTER DOWN: HIT THE CORE",
             NoticeKind.BossEnraged => "LEDGER: OVERDRAWN",
-            NoticeKind.LockedIn => $"LOCKDOWN: DESTROY {level} SECURITY TERMINALS",
+            NoticeKind.LockedIn => "LOCKDOWN",
             NoticeKind.Unlocked => "LOCKDOWN OVER",
             _ => "",
         };
@@ -36,7 +36,7 @@ static class Notices
     public static string Killer(bool someone, EntKind kind, int sub, string name) => !someone ? "THE PLANET" : kind switch
     {
         EntKind.Player => name.Length > 0 ? name : "A HUNTER",
-        EntKind.Creature when (Species)sub == Species.Unoxcyte => "THE UNOXCYTE",
+        EntKind.Creature when (Species)sub == Species.Unoxcyte => "SOMETHING",
         EntKind.Creature => "A " + SpeciesInfo.Of((Species)sub).Name,
         EntKind.Boss => "THE LEDGER",
         _ => "THE PLANET",

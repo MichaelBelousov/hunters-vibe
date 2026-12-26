@@ -185,6 +185,6 @@ Numbers are small / large. Uses are how many shots (or seconds of beam) a new la
 - **Bombs:** stick where they land. Tap to throw, hold or press F to detonate.
 - **Mines:** stick anywhere and explode when anyone but you comes near, or on F. Up to 5 / 10 at once.
 - **Swap gun, swap cannon:** the cannon shoots further and leaves the target stunned for a second.
-- **Radar:** does nothing but show the unoxcyte (red) and other hunters (yellow) up to two rooms away on the map while you hold
-  it. Every security room has one.
+- **Radar:** does nothing but show the unoxcyte and other hunters up to two rooms away on the map while you hold it, all as the
+  same red blip. Every security room has one.
 - **Walls:** 7 / 12 tiles tall, last 7 / 11 seconds, block shots and people, and hurt anyone but you on touch.

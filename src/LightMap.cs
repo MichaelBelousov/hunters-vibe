@@ -48,12 +48,21 @@ public sealed class LightMap
         }
     }
 
+    /// Lights the four tiles around a point by how near they are, so that a light that moves does not jump from tile to tile.
     public void Add(Vector2 at, Color c, float power)
     {
-        int x = (int)(at.X / 8), y = (int)(at.Y / 8);
-        if (!_g.In(x, y)) return;
-        int i = y * _g.W + x;
-        _l[i] = _l[i].Max(new Vector3(c.R, c.G, c.B) * power);
+        Vector2 p = at / 8;
+        int hx = (int)MathF.Floor(p.X), hy = (int)MathF.Floor(p.Y);
+        if (!_g.In(hx, hy)) return;
+        int x0 = (int)MathF.Floor(p.X - 0.5f), y0 = (int)MathF.Floor(p.Y - 0.5f);
+        for (int y = y0; y < y0 + 2; y++)
+        for (int x = x0; x < x0 + 2; x++)
+        {
+            if (!_g.In(x, y) || (_g.Solid(x, y) && (x, y) != (hx, hy))) continue;
+            float far = p.DistanceTo(new Vector2(x + 0.5f, y + 0.5f));
+            int i = y * _g.W + x;
+            _l[i] = _l[i].Max(new Vector3(c.R, c.G, c.B) * (power * MathF.Pow(0.94f, far)));
+        }
     }
 
     void Pull(int i, int j, float keep) => _l[i] = _l[i].Max(_l[j] * keep);

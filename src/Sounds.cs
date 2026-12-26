@@ -253,6 +253,7 @@ public partial class Sounds : Node2D
                 if ((ShotKind)g.Sub == ShotKind.Flame && g.Age < 0.15f) Sustain("fire_loop", pos);
                 else if (!known && settled) Launched((ShotKind)g.Sub, pos);
             }
+            else if (g.Kind == EntKind.Lock && !known) At("stomp", pos, 0.7f, 5);
             else if (g.Kind == EntKind.Creature && known && g.Anim != b.Anim && (AiState)g.Anim == AiState.Windup) At("alert_" + Voice((Species)g.Sub), pos);
             else if (g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte)
             {

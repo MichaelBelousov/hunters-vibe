@@ -16,6 +16,7 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
     ./dev edit                     # open the editor
     ./dev test                     # all suites in parallel
     ./dev load                     # play against the Zig server with up to 2000 simulated players (Linux)
+    ./dev crowd                    # traffic of one room where up to 1000 players shoot without pause (Linux)
     ./dev shots                    # render staged screenshots to shots/ (needs xvfb)
     ./dev export                   # Windows and macOS zips in export/
     ./dev smoke                    # check those zips, and run the Windows one in Wine (needs wine, xvfb)
@@ -40,6 +41,7 @@ In the inventory: drag to move, R rotates what you are dragging, right click use
 In debug builds (anything started through `./dev`), the backquote key opens a console at the bottom of the screen. `/debug`
 toggles a list of every item: scroll it with the wheel and click to spawn. While it is open, the mouse
 also shows what the tile under it is. The server has to be a debug build too.
+`/meatballs` brings the unoxcyte to you, in a game you host.
 
 ## Inventory
 
@@ -129,6 +131,8 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 - `server/test/load/` plays against the real server over real sockets with more and more players, each in their own
   world, and fails if it falls behind: `./dev load --players 500,4000 --seconds 10`, or `--connect address:port` for one
   that is already running
+- `server/test/load/crowd.zig` runs the real rules for one crowded room, and measures the traffic of a trial format
+  (`Swarm.zig`) that the game does not use yet: `./dev crowd --players 500 --weapons smg,sidearm --hz 10 --max-shots 200`
 - `core/` plain C# with no Godot reference: client state, client half of the protocol, art baking. `core/Core.csproj`
   builds `server/` into the native library that `core/Native/` and `core/Net/LocalServer.cs` call
 - `src/` Godot side: input, rendering, UI
