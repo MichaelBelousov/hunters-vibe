@@ -22,6 +22,8 @@ const max_bounces = 10;
 const max_mines = 5;
 const scan_reach = 130;
 const scan_seconds: f32 = 2;
+/// For more of what was scanned before.
+const rescan_seconds: f32 = 0.2;
 /// How much faster a scan fades than it fills while the aim is off the target.
 const scan_fade = 4;
 
@@ -151,10 +153,11 @@ pub fn useScanner(g: *combat.Grip, muzzle: Vec2, aim: Vec2) void {
     };
     end = e.pos;
     const was = if (w.focus_id == e.id) w.focus else 0;
-    w.focus = @min(1, was + dt / scan_seconds);
+    w.focus = @min(1, was + dt / if (g.p.scanned.has(e)) rescan_seconds else scan_seconds);
     w.focus_id = e.id;
     r.emit(.scan, muzzle, end, math.int(1 + w.focus * 254));
     if (was >= 1 or w.focus < 1) return;
+    g.p.scanned.add(e);
     r.notices.add(.{
         .player = g.e.uid & ~@as(u32, Room.player_bit),
         .kind = .scanned,

@@ -231,7 +231,8 @@ Numbers are small / large. Uses are how many shots (or seconds of beam) a new we
 - **Swap gun, swap cannon:** the cannon shoots further and leaves the target stunned for a second.
 - **Radar:** does nothing but show the unoxcyte and other hunters up to two rooms away on the map while you hold it, all as the
   same red blip. Lasts 300 seconds in hand. Every security room has one.
-- **Scanner:** hold it on anything that is not terrain, bombs and mines lying about included (creatures come before plants and crates in the way), within 130 pixels and in sight, for 2 seconds. The name of the
+- **Scanner:** hold it on anything that is not terrain, bombs and mines lying about included (creatures come before plants and crates in the way), within 130 pixels and in sight, for 2 seconds, or 0.2 if you
+  scanned another of its kind in this life. The name of the
   target and a bar show on the HUD while it runs. Letting go or switching targets starts over, looking away drains it four times as fast as it fills. What you scan for the first time becomes an entry under Logs in the menu, until you die. The
   entries of creatures hint at how to fight them (`core/Net/LogEntry.cs`). The unoxcyte has no name there, only "no match". It harms and angers nothing.
   One lies in the first room of every run.

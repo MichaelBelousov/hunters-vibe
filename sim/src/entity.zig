@@ -52,6 +52,33 @@ pub const Ref = extern struct {
     }
 };
 
+/// Kinds of things a player has scanned. Matches what counts as one entry in core/Net/LogEntry.cs.
+pub const Scanned = struct {
+    const kinds = defs.count(Kind);
+    const span = 64;
+    seen: std.StaticBitSet((kinds + defs.count(Bag.PickupKind)) * span) = .empty,
+
+    fn index(e: *const Ent) usize {
+        const kind: usize = @backingInt(e.kind);
+        return switch (e.kind) {
+            .creature, .flora, .bank, .shot => kind * span + e.sub,
+            .pickup => (kinds + @as(usize, e.sub)) * span + switch (e.pickupKind().?) {
+                .part => e.data.pickup.item / Bag.parts_per_key,
+                else => e.data.pickup.item,
+            },
+            else => kind * span,
+        };
+    }
+
+    pub fn has(s: *const Scanned, e: *const Ent) bool {
+        return s.seen.isSet(index(e));
+    }
+
+    pub fn add(s: *Scanned, e: *const Ent) void {
+        s.seen.set(index(e));
+    }
+};
+
 pub const Player = struct {
     move: MoveState,
     bag: Bag = .{},
@@ -73,6 +100,7 @@ pub const Player = struct {
     slam_cool: f32 = 0,
     fire_anim: f32 = 0,
     last_hit_by: Ref = .none,
+    scanned: Scanned = .{},
     /// Shots since update `volley` of the room.
     pulls: u32 = 0,
     volley: u32 = 0,

@@ -1660,6 +1660,7 @@ test "a scanner reads what it is held on, once, and harms nothing" {
 
     // Letting go starts over, and looking away loses some of it.
     a.r.notices.len = 0;
+    a.player(p).scanned = .{};
     a.hold(p, .{ .fire_l = true }, beast, 1);
     a.hold(p, .{}, beast, 2);
     a.hold(p, .{ .fire_l = true }, beast, 60);
@@ -1668,6 +1669,25 @@ test "a scanner reads what it is held on, once, and harms nothing" {
     try testing.expectEqual(0, scans(&a));
     a.hold(p, .{ .fire_l = true }, beast, 30);
     try testing.expectEqual(1, scans(&a));
+}
+
+test "more of what was scanned before scans at once" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.scanner});
+    const first = a.beast(.bulwark, 260, false);
+    a.hold(p, .{ .fire_l = true }, first, 130);
+    try testing.expectEqual(1, scans(&a));
+    a.get(first).?.dead = true;
+    for ([_]struct { sim.defs.Species, usize }{ .{ .bulwark, 1 }, .{ .mosshorn, 0 } }) |case| {
+        errdefer std.debug.print("{t}\n", .{case[0]});
+        a.hold(p, .{}, null, 2);
+        const beast = a.beast(case[0], 260, false);
+        a.r.notices.len = 0;
+        a.hold(p, .{ .fire_l = true }, beast, 15);
+        try testing.expectEqual(case[1], scans(&a));
+        a.get(beast).?.dead = true;
+    }
 }
 
 test "a scanner picks a creature over the plant in front of it" {
