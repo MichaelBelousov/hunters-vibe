@@ -12,6 +12,7 @@ namespace Bounty;
 public partial class InventoryPanel : Control
 {
     const int Cell = Models.GearCell;
+    static readonly Zone[] Grids = { Zone.Hands, Zone.Body, Zone.Pack };
     public static readonly Rect2 Frame = new(14, 12, 452, 246);
     readonly GameClient _c;
     readonly List<Button> _craft = new();
@@ -37,7 +38,7 @@ public partial class InventoryPanel : Control
     {
         for (int i = 0; i < _craft.Count; i++)
         {
-            _craft[i].Position = new Vector2(336, 32 + i * 30);
+            _craft[i].Position = new Vector2(336, 36 + i * 29);
             _craft[i].Size = new Vector2(124, 0);
         }
     }
@@ -50,9 +51,21 @@ public partial class InventoryPanel : Control
     static Rect2 Area(Zone z) => new(Origin(z), CellAt(z, Inventory.Grid(z).W - 1, Inventory.Grid(z).H - 1) + new Vector2(Cell, Cell) - Origin(z));
     Item? Held => _held < 0 ? null : _c.Bag.Find(_held);
 
+    /// Ingredients are above what they are for, keycards and their pieces above the pack.
+    Vector2 Corner(Item i)
+    {
+        if (i.Zone != Zone.Pouch) return CellAt(i.Zone, i.X, i.Y);
+        if (i.Kind == PickupKind.Ingredient) return new Vector2(338 + i.Sub * 24, 14);
+        int before = _c.Bag.Items.Count(o => o.Zone == Zone.Pouch && o.Kind != PickupKind.Ingredient && KeyOrder(o) < KeyOrder(i));
+        return new Vector2(184 + before * Cell, 14);
+    }
+
+    static int KeyOrder(Item i) => i.Kind == PickupKind.Part ? (int)ItemInfo.KeyOf(i.Sub) * 16 + i.Sub : i.Sub * 16;
+
     Item? Under(Vector2 at)
     {
-        foreach (Zone z in Enum.GetValues<Zone>())
+        if (_c.Bag.Items.Find(i => i.Zone == Zone.Pouch && new Rect2(Corner(i), new Vector2(Cell, Cell)).HasPoint(at)) is { } loose) return loose;
+        foreach (Zone z in Grids)
         {
             var (_, w, h) = Inventory.Grid(z);
             for (int y = 0; y < h; y++)
@@ -66,7 +79,7 @@ public partial class InventoryPanel : Control
     (Zone Zone, int X, int Y)? Target(Item i)
     {
         var (_, w, h) = i.Shape(_rot);
-        foreach (Zone z in Enum.GetValues<Zone>())
+        foreach (Zone z in Grids)
         {
             if (!Area(z).Grow(Cell / 2f).HasPoint(_mouse)) continue;
             Vector2 corner = _mouse - new Vector2(w, h) * Cell / 2;
@@ -199,22 +212,21 @@ public partial class InventoryPanel : Control
         }
         this.Text(new Vector2(22, 216), "LOADOUTS", Ui.Gold);
         this.Text(new Vector2(148, 27), "PACK", Ui.Gold);
-        this.Text(new Vector2(336, 27), "FABRICATE", Ui.Gold);
         for (int i = 0; i < Recipe.All.Length; i++)
         {
             float x = 338;
             foreach (var (item, n) in Recipe.All[i].Cost)
             {
                 int have = _c.Bag.Count(PickupKind.Ingredient, (int)item);
-                DrawTexture(SpriteBank.Pickup(PickupKind.Ingredient, (int)item).Tex, new Vector2(x, 45 + i * 30), new Color(1, 1, 1, have >= n ? 1 : 0.45f));
-                this.Text(new Vector2(x + 18, 57 + i * 30), $"{have}/{n}", have >= n ? Ui.Ink : Ui.Dim);
+                DrawTexture(SpriteBank.Pickup(PickupKind.Ingredient, (int)item).Tex, new Vector2(x, 49 + i * 29), new Color(1, 1, 1, have >= n ? 1 : 0.45f));
+                this.Text(new Vector2(x + 18, 61 + i * 29), $"{have}/{n}", have >= n ? Ui.Ink : Ui.Dim);
                 x += 62;
             }
         }
 
-        foreach (Zone z in Enum.GetValues<Zone>()) Grid(z);
+        foreach (Zone z in Grids) Grid(z);
         Item? held = Held;
-        foreach (Item i in _c.Bag.Items) DrawItem(i, CellAt(i.Zone, i.X, i.Y), i.Rot, i == held ? 0.3f : 1);
+        foreach (Item i in _c.Bag.Items) DrawItem(i, Corner(i), i.Rot, i == held ? 0.3f : 1);
 
         Item? about = held ?? Under(_mouse);
         if (about != null) Describe(about);

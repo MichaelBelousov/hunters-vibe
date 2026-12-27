@@ -63,10 +63,11 @@ to open the doors. It happens once per room.
 - Hunger is just as rare, and a property of the room. Only in a hungry room do predators go for other creatures, from 5 to 40
   seconds after you first see them. A kill keeps them full for 20 seconds, during which they leave you alone too. Sentries
   and rivals need no hunger.
-- Feeding: drop an ingredient near a creature that eats it. It comes over, eats one, heals a little and stays peaceful for 45
+- Feeding: drop an ingredient near a creature that eats it (dragging a stack out drops up to 5). It comes over, eats one, heals a little and stays peaceful for 45
   seconds, shown by a green heart. Hurting it ends that. Loot that nobody dropped on purpose does not count.
 - Hunters find you anywhere in a room, 3 seconds after you enter, around walls and up ladders. Up to two that are close behind
-  follow you through a door. Only sentries follow through a door in the ceiling.
+  follow you through a door. Only sentries follow through a door in the ceiling. If you turn back or move on
+  before they arrive, they stay in their own room. Once nobody is left in the room they followed you to, they go home.
 
 - Shardback: a caterpillar that crawls over the ground and up walls of up to 9 tiles. Within 140 pixels its crystals light up
   for 0.7 seconds and then fly off its back in six arcs, 11 damage each. For the next 4 seconds it is bare, crawls away, does

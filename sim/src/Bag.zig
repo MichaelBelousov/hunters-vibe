@@ -1,4 +1,5 @@
 //! What a player carries, in three grids: a row of loadouts of two hands each, a body-shaped grid for worn gear, and a pack.
+//! Ingredients and keycards take no room: they are in a pouch without a grid, one stack of each.
 const std = @import("std");
 const defs = @import("defs.zig");
 const Ability = @import("body.zig").Ability;
@@ -10,11 +11,11 @@ pub const PickupKind = enum(u8) { weapon, ability, ingredient, module, medkit, p
 /// Pieces that make one keycard. All those for the first card come first.
 pub const parts_per_key = 3;
 pub const part_count = 3 * parts_per_key;
-pub const Zone = enum(u8) { hands, body, pack };
+pub const Zone = enum(u8) { hands, body, pack, pouch };
 /// How many pairs of hands the row of weapons has. Only one is in use at a time.
 pub const layouts = 5;
-/// Every item fills at least one of the 112 cells.
-pub const max_items = 112;
+/// Every item fills at least one of the 112 cells, or is the only one of its kind in the pouch.
+pub const max_items = 112 + defs.count(defs.Ingredient) + part_count + part_count / parts_per_key + 1;
 
 pub const Weapon = struct {
     type: WeaponType = .none,
@@ -87,7 +88,7 @@ pub fn view(b: *const Bag) []const Item {
 pub fn stack(kind: PickupKind, sub: u8) i32 {
     return switch (kind) {
         .ability => if (isKey(kind, sub) or sub == @backingInt(Ability.thermal_shell)) 1 else 3,
-        .ingredient => 20,
+        .ingredient => 99,
         .medkit => 5,
         else => 1,
     };
@@ -95,6 +96,10 @@ pub fn stack(kind: PickupKind, sub: u8) i32 {
 
 pub fn isKey(kind: PickupKind, sub: u8) bool {
     return kind == .ability and sub >= @backingInt(Ability.red_key);
+}
+
+pub fn isPouched(kind: PickupKind, sub: u8) bool {
+    return kind == .ingredient or kind == .part or isKey(kind, sub);
 }
 
 pub fn isGear(kind: PickupKind, sub: u8) bool {
@@ -195,6 +200,7 @@ pub fn size(z: Zone) struct { w: u8, h: u8 } {
         .hands => .{ .w = layouts * 2, .h = 1 },
         .body => .{ .w = 6, .h = 9 },
         .pack => .{ .w = 10, .h = 7 },
+        .pouch => .{ .w = 0, .h = 0 },
     };
 }
 
@@ -240,7 +246,8 @@ pub fn cover(kind: PickupKind, sub: u8, at: Place) ?Mask {
     const allowed = switch (at.zone) {
         .hands => kind == .weapon,
         .body => isGear(kind, sub),
-        .pack => true,
+        .pack => !isPouched(kind, sub),
+        .pouch => false,
     };
     if (!allowed) return null;
     // A two-handed weapon has to be in both hands of the same layout.
@@ -282,6 +289,7 @@ fn spot(b: *const Bag, i: *const Item, z: Zone) ?Place {
 }
 
 fn anySpot(b: *const Bag, i: *const Item) ?Place {
+    if (isPouched(i.kind, i.sub)) return if (b.carries(i.kind, i.sub)) null else .{ .zone = .pouch };
     if (i.kind == .weapon) return b.spot(i, .hands) orelse b.spot(i, .pack);
     if (isGear(i.kind, i.sub)) return b.spot(i, .body) orelse b.spot(i, .pack);
     return b.spot(i, .pack);

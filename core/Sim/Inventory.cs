@@ -3,7 +3,8 @@ using Bounty.Core.World;
 
 namespace Bounty.Core.Sim;
 
-public enum Zone : byte { Hands, Body, Pack }
+/// The pouch has no grid: ingredients and keycards take no room.
+public enum Zone : byte { Hands, Body, Pack, Pouch }
 
 /// Wording of everything that can be carried, and what sim/src/Bag.zig says about it. Items are identified by pickup kind and sub id.
 public static class ItemInfo

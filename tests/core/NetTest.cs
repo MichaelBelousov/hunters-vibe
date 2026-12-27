@@ -299,6 +299,7 @@ public class NetTest
         AssertString(c.KilledBy!).IsEqual("P1");
         AssertBool(rig.Clients[1].Toasts.Contains("P0 WAS CLAIMED BY P1")).IsTrue();
         AssertInt(rig.S(1).Kills).IsEqual(1);
+        AssertThat(c.Roster.Select(r => (r.Kills, r.Deaths)).ToArray()).ContainsExactly((0u, 1u), (1u, 0u));
         AssertInt(rig.Clients[1].Room!.Ghosts.Values.Count(g => g.Kind == EntKind.Pickup)).IsGreater(0);
         rig.Run(60);
         AssertBool(c.Alive).IsTrue();

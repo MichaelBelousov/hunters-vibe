@@ -14,7 +14,7 @@ public partial class ClientInput : Node
         ("fire_left", Btn.FireL), ("fire_right", Btn.FireR),
     };
 
-    static readonly string[] UiActions = { "inventory", "map", "menu", "console", "layout_1", "layout_2", "layout_3", "layout_4", "layout_5" };
+    static readonly string[] UiActions = { "inventory", "players", "map", "menu", "console", "layout_1", "layout_2", "layout_3", "layout_4", "layout_5" };
 
     Btn _tapped;
     public Btn Held { get; private set; }

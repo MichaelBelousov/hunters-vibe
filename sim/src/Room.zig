@@ -1130,15 +1130,20 @@ pub fn moveItem(r: *Room, e: *Ent, id: u8, to: Bag.Place) void {
     changed(e, p);
 }
 
+/// How many of a stack of ingredients are put down at once.
+const handful = 5;
+
 pub fn putDown(r: *Room, e: *Ent, id: u8) void {
     const p = r.playerOf(e).?;
     const i = p.bag.find(id) orelse return;
     if (Bag.isBound(i.kind, i.sub)) return;
-    const k = r.drop(i.kind, i.sub, e.pos, .{ .count = i.count, .level = i.level(), .condition = i.condition() });
+    const n = if (i.kind == .ingredient) @min(i.count, handful) else i.count;
+    const k = r.drop(i.kind, i.sub, e.pos, .{ .count = n, .level = i.level(), .condition = i.condition() });
     k.vel = .init(if (e.left) -90 else 90, -120);
     k.data.pickup.dropped_by = e.ref();
     k.data.pickup.offered = true;
-    p.bag.remove(i.uid);
+    i.count -= n;
+    if (i.count == 0) p.bag.remove(i.uid);
     changed(e, p);
 }
 

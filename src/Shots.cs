@@ -223,6 +223,51 @@ public partial class Shots : Node
     }
 
     /// Keycard pieces that lie out of reach.
+    async Task PlayerList()
+    {
+        var hidden = new SubViewport { Size = new Vector2I(480, 270) };
+        AddChild(hidden);
+        var others = new[] { "PREY", "SOMEONE WITH A LONG NAME" }.Select(n => new ClientNode("127.0.0.1", Port, n)).ToArray();
+        foreach (ClientNode other in others) hidden.AddChild(other);
+        await Frames(60);
+        Game.Hurt(others[0].Game.Slot, 999, Me);
+        await Frames(80);
+        foreach (string tab in new[] { "players", "settings" })
+        {
+            Key("players", true);
+            await Frames(5);
+            if (tab != "players") _client.FindChildren("*", "Button", true, false).Cast<Button>().First(b => b.Text == tab.ToUpperInvariant()).EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames(15);
+            await Save("list_" + tab);
+            Key("players", true);
+        }
+        foreach (ClientNode other in others) other.QueueFree();
+    }
+
+    async Task Bag()
+    {
+        await GoTo(n => n.Kind == RoomKind.Normal);
+        Game.ClearCreatures(Me);
+        Game.SetBody(Me, 100, 1000);
+        Arm(WeaponType.Saber, WeaponType.Bombs, WeaponType.Sniper);
+        for (int i = 0; i < (int)Ingredient.Count; i++) Give(PickupKind.Ingredient, i, 3 + i * 12);
+        for (int i = 0; i < (int)Module.Count; i++) Give(PickupKind.Module, i);
+        foreach (int part in new[] { 0, 1, 3 }) Give(PickupKind.Part, part);
+        Give(PickupKind.Ability, (int)Ability.WhiteKey);
+        Give(PickupKind.Medkit, 0, 4);
+        Key("inventory", true);
+        Aim(345, 30);
+        await Frames(20);
+        await Save("bag_0");
+        Aim(440, 262);
+        await Frames(10);
+        await Save("bag_1");
+        Key("inventory", true);
+        Game.Summon(Me, _client.Game.Move.Pos - new V2(130, 0));
+        await Frames(60);
+        await Save("bag_blob");
+    }
+
     async Task Cliffs()
     {
         int[] rooms = Game.Rooms(Me).Select((r, i) => (r, i)).Where(p => p.r.Kind == RoomKind.Normal).Select(p => p.i).ToArray();
@@ -567,6 +612,16 @@ public partial class Shots : Node
         Aim(330, 130);
         await Frames(30);
         await Save("start");
+        if (OS.GetCmdlineUserArgs().Contains("--players"))
+        {
+            await PlayerList();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--bag"))
+        {
+            await Bag();
+            return;
+        }
         if (OS.GetCmdlineUserArgs().Contains("--cliff"))
         {
             await Cliffs();

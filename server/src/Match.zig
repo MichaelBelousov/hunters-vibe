@@ -184,6 +184,8 @@ pub const Seat = struct {
     tracker: bool = false,
     /// What lifetime scores are kept under.
     record: ?Records.Id = null,
+    /// Over all their lives on this server, or since joining if it does not know them.
+    score: Records.Score = .{},
     /// Counts rooms entered, so clients can tell which one an update is about.
     serial: u16 = 0,
     respawn_in: u32 = 0,
@@ -1079,7 +1081,9 @@ fn playerDied(m: *Match, s: *Seat, killer: sim.entity.Ref) void {
     m.roster_dirty = true;
 }
 
-fn score(m: *Match, s: *const Seat, what: Records.Score) void {
+fn score(m: *Match, s: *Seat, what: Records.Score) void {
+    s.score.kills += what.kills;
+    s.score.deaths += what.deaths;
     const r = if (m.tools.records) |*r| r else return;
     r.add(&(s.record orelse return), s.name(), what) catch m.tools.log.add("CANNOT KEEP SCORES: {s}", .{r.failure()});
 }
@@ -1258,7 +1262,8 @@ fn sendRoster(m: *Match) void {
         const p = if (m.entOf(s)) |e| m.roomOf(s).?.playerOf(e) else null;
         w.int(u8, if (s.room) |id| s.land.world.rooms[id].ring else 0);
         w.int(u8, std.math.lossyCast(u8, if (p) |o| o.bounty() else 1));
-        w.int(u8, std.math.lossyCast(u8, if (p) |o| o.kills else 0));
+        w.int(u32, std.math.lossyCast(u32, s.score.kills));
+        w.int(u32, std.math.lossyCast(u32, s.score.deaths));
     }
     if (std.mem.eql(u8, w.written(), m.roster[0..m.roster_len])) return;
     @memcpy(m.roster[0..w.len], w.written());

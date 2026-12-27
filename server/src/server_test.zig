@@ -688,6 +688,8 @@ test "lifetime kills and deaths are kept for whoever has the same secret" {
         g.server.tick(g);
     }
     try testing.expectEqual(ids[1], g.seat(2).record.?);
+    try testing.expectEqual(Records.Score{ .deaths = 2 }, g.seat(2).score);
+    try testing.expectEqual(Records.Score{ .deaths = 1 }, g.seat(0).score);
 }
 
 test "the generator powers the world" {

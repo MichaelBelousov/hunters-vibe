@@ -86,14 +86,14 @@ public class SimLibTest
         var bag = new Inventory();
         AssertThat(bag.CanCraft(1)).IsFalse();
         Item shotgun = Of(1, PickupKind.Weapon, (int)WeaponType.Shotgun, Zone.Hands, 0, 1, 0.5f);
-        bag.Items.AddRange(new[] { shotgun, Of(2, PickupKind.Ingredient, (int)Ingredient.Chitin, Zone.Pack, 0, 3) });
+        bag.Items.AddRange(new[] { shotgun, Of(2, PickupKind.Ingredient, (int)Ingredient.Chitin, Zone.Pouch, 0, 3) });
         AssertThat(bag.WouldMove(shotgun, Zone.Hands, 2, 0, 0)).IsTrue();
         AssertThat(bag.WouldMove(shotgun, Zone.Hands, 3, 0, 0)).IsFalse();
         AssertThat(bag.WouldMove(shotgun, Zone.Body, 2, 0, 0)).IsFalse();
         AssertThat(bag.WouldMove(shotgun, Zone.Pack, 9, 0, 0)).IsFalse();
         AssertThat(shotgun.X).IsEqual(0);
         AssertThat(bag.CanCraft(1)).IsFalse();
-        bag.Items.Add(Of(3, PickupKind.Ingredient, (int)Ingredient.Circuit, Zone.Pack, 1));
+        bag.Items.Add(Of(3, PickupKind.Ingredient, (int)Ingredient.Circuit, Zone.Pouch, 0));
         AssertThat(bag.CanCraft(1)).IsTrue();
         bag.Layout = 1;
         AssertThat(bag.CanCraft(1)).IsFalse();

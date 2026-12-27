@@ -3,7 +3,7 @@
 const std = @import("std");
 const sim = @import("sim");
 
-pub const version = 18;
+pub const version = 19;
 /// Fits any path without fragmentation.
 pub const max_packet = 1200;
 pub const max_inputs = 16;

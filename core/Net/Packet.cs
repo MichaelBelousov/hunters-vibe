@@ -7,7 +7,7 @@ namespace Bounty.Core.Net;
 /// Layouts and numbers here must match server/src/protocol.zig.
 public static class Wire
 {
-    public const int Version = 18;
+    public const int Version = 19;
     public const int DefaultPort = 27015;
     public const int MaxPacket = 1200;
     public const int HelloSize = 48;

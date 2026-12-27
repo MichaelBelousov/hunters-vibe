@@ -61,7 +61,7 @@ public sealed class Ghost
 public readonly record struct HandView(int Mag, float Reload, float Heat, bool Overheated);
 public readonly record struct ExitView(Side Side, int X, int Y, Ability Gate, bool Used);
 public sealed record RoomView(int Id, int X, int Y, int CW, int CH, int Ring, RoomKind Kind, Theme Theme, ExitView[] Exits);
-public readonly record struct RosterEntry(int Id, string Name, int World, int Home, int Ring, int Bounty, int Kills);
+public readonly record struct RosterEntry(int Id, string Name, int World, int Home, int Ring, int Bounty, uint Kills, uint Deaths);
 
 public sealed class ClientRoom
 {
@@ -396,7 +396,7 @@ public sealed class GameClient
             case Wire.Message.Roster:
                 Roster.Clear();
                 for (int i = 0, n = r.U8(); i < n; i++)
-                    Roster.Add(new RosterEntry(r.U8(), r.Text(), r.U16(), r.U16(), r.U8(), r.U8(), r.U8()));
+                    Roster.Add(new RosterEntry(r.U8(), r.Text(), r.U16(), r.U16(), r.U8(), r.U8(), r.U32(), r.U32()));
                 break;
             case Wire.Message.Text: Toasts.Add(r.Text()); break;
             case Wire.Message.Notice:

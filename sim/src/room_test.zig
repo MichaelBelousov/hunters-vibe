@@ -562,13 +562,19 @@ test "rearranging a bag at random never loses, duplicates or overlaps anything" 
             };
             var count: i32 = 0;
             var used: [3]u128 = @splat(0);
-            for (bag.view()) |*i| {
+            for (bag.view(), 0..) |*i, k| {
                 count += i.count;
+                try expect(i.count > 0 and i.count <= Bag.stack(i.kind, i.sub));
+                try testing.expectEqual(Bag.isPouched(i.kind, i.sub), i.place.zone == .pouch);
+                if (i.place.zone == .pouch) {
+                    for (bag.view()[0..k]) |*o| try expect(!o.is(i.kind, i.sub));
+                    continue;
+                }
                 const zone = @backingInt(i.place.zone);
                 const cells = Bag.cover(i.kind, i.sub, i.place) orelse return error.OutsideGrid;
                 try testing.expectEqual(0, used[zone] & cells);
                 used[zone] |= cells;
-                try expect(!i.lifted and i.count > 0 and i.count <= Bag.stack(i.kind, i.sub));
+                try expect(!i.lifted);
             }
             try testing.expectEqual(total, count);
         }
@@ -634,7 +640,7 @@ const Hash = struct {
 test "a riot plays out the same in every build" {
     var hash: Hash = .{};
     for (1..6) |seed| try riot(seed, 256, 600, &hash);
-    try testing.expectEqual(12536563667499869547, hash.value);
+    try testing.expectEqual(4277204172828574449, hash.value);
 }
 
 test "a room too small for all that goes on drops things instead of failing" {
@@ -1368,6 +1374,21 @@ test "food that a player puts down makes peace until someone breaks it" {
     _ = a.r.hurt(a.get(beast).?, 1, .kinetic, a.get(p).?.ref(), .zero);
     try testing.expectEqual(p, a.get(beast).?.data.creature.target.uid);
     try testing.expectEqual(0, a.get(beast).?.data.creature.fed);
+}
+
+test "a full pack still has room for ingredients and keycards" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.sidearm});
+    const bag = &a.player(p).bag;
+    try expect(bag.add(.weapon, @backingInt(sim.defs.WeaponType.saber), 200, 1, 1) > 0);
+    try expect(!bag.hasRoom(.weapon, @backingInt(sim.defs.WeaponType.saber)));
+    for (0..3) |part| a.give(p, .part, @intCast(part), 1);
+    try expect(bag.carries(.ability, Bag.keyOfPart(0)));
+    const chitin = @backingInt(sim.defs.Ingredient.chitin);
+    a.give(p, .ingredient, chitin, 40);
+    a.r.putDown(a.get(p).?, a.item(p, .ingredient, chitin).id);
+    try testing.expectEqual(35, bag.total(.ingredient, chitin));
 }
 
 test "loot nobody offered and food of the wrong kind change nothing" {

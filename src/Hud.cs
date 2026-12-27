@@ -295,7 +295,7 @@ public partial class Hud : Control
         return true;
     }
 
-    Ghost? Blob => _c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte);
+    Ghost? Blob => _c.Room?.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte);
 
     void BossBar()
     {
@@ -304,7 +304,7 @@ public partial class Hud : Control
             this.Text(new Vector2(240, 12), "UNOXCYTE", Ui.Bad, HorizontalAlignment.Center);
             Meter(new Vector2(150, 16), new Vector2(180, 4), blob.ShownHp, new Color(0.85f, 0.3f, 0.34f));
         }
-        Ghost? b = _c.Room.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Boss);
+        Ghost? b = _c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Boss);
         if (b == null) return;
         bool asleep = b.Anim == (int)BossMove.Dormant;
         this.Text(new Vector2(240, 12), asleep ? "THE LEDGER (DORMANT)" : "THE LEDGER", Ui.Bad, HorizontalAlignment.Center);

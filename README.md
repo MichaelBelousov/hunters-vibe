@@ -50,8 +50,9 @@ new, or if there is none to a new world that nobody owns, which is gone once you
 ## Inventory
 
 Every item has a shape and takes up room in one of three grids: two hand slots (two-handed weapons fill both), a
-body-shaped grid for worn gear, and the pack of 10 by 7 cells. Up to 20 of an ingredient or 5 medkits share a cell. Armor, equipment and abilities only work while worn. Keycards work from
-the pack. If something does not fit you cannot pick it up. The starting sidearm and abilities cannot be dropped.
+body-shaped grid for worn gear, and the pack of 10 by 7 cells, where up to 5 medkits share a cell. Ingredients, keycards and
+their pieces take no room; you carry up to 99 of each ingredient. Armor, equipment and abilities only work while worn.
+If something does not fit you cannot pick it up. The starting sidearm and abilities cannot be dropped.
 
 Every gun comes in two sizes. One-handed ones are weaker with small magazines and long reloads, but pair with anything in
 the other hand. Two-handed ones hit harder, reload less and do more (a rampart is taller, a disc cannon fires three).
@@ -131,6 +132,8 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 | Water on lava, frost | Makes obsidian; frost also turns water to ice |
 
 ## Player records
+
+The PLAYERS tab of the menu (P) lists everyone in the game with their kills and deaths.
 
 Servers keep the kills and deaths of every player, over all their lives, in an SQLite file: `players.db` in the folder the
 dedicated server runs in, or in the game's user folder when hosting from the game. A kill is another player killed, a death is

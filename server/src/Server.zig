@@ -220,8 +220,8 @@ fn recognize(s: *Server, seat: *Match.Seat, token: *const [protocol.token_size]u
     var id: Records.Id = undefined;
     std.crypto.hash.Blake3.hash(token, &id, .{});
     seat.record = id;
-    const score = records.find(&id);
-    s.tools.log.add("{s}: {d} KILLS, {d} DEATHS IN ALL", .{ seat.name(), score.kills, score.deaths });
+    seat.score = records.find(&id);
+    s.tools.log.add("{s}: {d} KILLS, {d} DEATHS IN ALL", .{ seat.name(), seat.score.kills, seat.score.deaths });
 }
 
 fn drop(s: *Server, slot: u32) void {

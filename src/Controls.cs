@@ -20,7 +20,7 @@ public static class Controls
         Of("layout_1", "LOADOUT 1", Key.Key1), Of("layout_2", "LOADOUT 2", Key.Key2), Of("layout_3", "LOADOUT 3", Key.Key3),
         Of("layout_4", "LOADOUT 4", Key.Key4), Of("layout_5", "LOADOUT 5", Key.Key5),
         Of("layout_next", "NEXT LOADOUT", MouseButton.WheelDown), Of("layout_prev", "PREV LOADOUT", MouseButton.WheelUp),
-        Of("detonate", "DETONATE", Key.F), Of("inventory", "INVENTORY", Key.I, Key.Tab),
+        Of("detonate", "DETONATE", Key.F), Of("inventory", "INVENTORY", Key.I, Key.Tab), Of("players", "PLAYERS", Key.P),
     };
 
     static readonly (string Name, Key Key)[] Fixed = { ("menu", Key.Escape), ("console", Key.Quoteleft) };

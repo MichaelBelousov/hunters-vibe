@@ -98,9 +98,9 @@ public partial class ClientNode : Node
         switch (action)
         {
             case "map": Hud.BigMap = !Hud.BigMap; break;
-            case "inventory":
-                if (PanelName == "inventory") CloseMenu();
-                else OpenMenu("inventory");
+            case "inventory" or "players":
+                if (PanelName == action) CloseMenu();
+                else OpenMenu(action);
                 break;
             case var a when a.StartsWith("layout_"):
                 if (Game.Alive && PanelName is "" or "inventory") Game.SelectLayout(a[^1] - '1');

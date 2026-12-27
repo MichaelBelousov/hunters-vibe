@@ -7,7 +7,7 @@ namespace Bounty;
 /// room for them.
 public partial class GameMenu : Control
 {
-    public static readonly string[] Tabs = { "inventory", "logs", "settings", "exit" };
+    public static readonly string[] Tabs = { "inventory", "logs", "players", "settings", "exit" };
     public static readonly Vector2 Shift = new(0, 9);
     readonly GameClient _c;
     readonly Action _close, _leave;
@@ -27,7 +27,7 @@ public partial class GameMenu : Control
         foreach (string tab in Tabs)
         {
             Button b = Ui.Button(tab.ToUpperInvariant(), () => Show(tab));
-            b.CustomMinimumSize = new Vector2(66, 0);
+            b.CustomMinimumSize = new Vector2(60, 0);
             _buttons.Add(b);
             bar.AddChild(b);
         }
@@ -43,6 +43,7 @@ public partial class GameMenu : Control
         {
             "inventory" => new InventoryPanel(_c),
             "logs" => new LogsPanel(_c),
+            "players" => new PlayersPanel(_c),
             "settings" => Inset(new ControlsPanel()),
             _ => Exit(),
         };
