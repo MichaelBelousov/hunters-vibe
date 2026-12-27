@@ -161,6 +161,10 @@ public static class Models
                 v.Box(Olive, g - 1, c - 4, 3, g + 7, c + 3, 7).Box(Dark, g, c - 3, 7, g + 6, c + 1, 8).Ball(Lime, g + 3, c - 1, 8, 1.6f).Box(Dark, g + 1, c + 3, 4, g + 4, c + 6, 6);
                 v.Tube(Steel, g + 7, c - 2, z, g + 11, c - 5, z, 0.8f).Ball(Steel, g + 12, c - 6, z, 1.6f, 4.2f, 3.4f).Ball(Amber, g + 14, c - 6, z, 1.1f);
                 break;
+            case WeaponType.Scanner:
+                v.Box(Snow, g - 1, c - 3, 3, g + 6, c + 2, 7).Box(Cyan, g + 1, c - 2, 7, g + 5, c, 8).Box(Dark, g, c + 2, 4, g + 3, c + 6, 6);
+                v.Box(Gun, g + 6, c - 5, 3, g + 8, c + 4, 7).Box(Gun, g + 8, c - 5, 3, g + 12, c - 3.5f, 7).Box(Gun, g + 8, c + 2.5f, 3, g + 12, c + 4, 7).Ball(Cyan, g + 8.5f, c - 0.5f, z, 1.7f);
+                break;
         }
         return v.Bake(new Vector2(c, c));
     }
@@ -285,6 +289,12 @@ public static class Models
                 v.Tube(Bone, 26, 7 + low, 11, 28, 2.5f + low, 12, 1, 0.8f).Tube(Bone, 28, 2.5f + low, 12, 32, 2 + low * 1.4f, 12, 0.8f, 0.4f);
                 return v.Bake(new Vector2(16, 18));
             }
+            case Species.Shardback:
+            {
+                var v = new Voxels(42, 32, 16);
+                for (int i = 6; i >= 0; i--) ShardbackPart(v, i, 34 - i * 4.4f, 25, 1, false);
+                return v.Bake(new Vector2(20, 25));
+            }
             case Species.Phage:
             {
                 var pale = new Ramp(48, 0.3f, 0.62f);
@@ -308,6 +318,41 @@ public static class Models
                 return v.Bake(new Vector2(15, 7));
             }
         }
+    }
+
+    public const int PartAngles = 24, GrowSteps = 4;
+
+    /// One ball of a shardback, 0 being its head, turned away from what it stands on.
+    public static Sprite ShardbackPart(int part, int grown, bool lit, float angle)
+    {
+        var v = new Voxels(36, 36, 16);
+        v.Turn(new Vector2(18, 18), angle);
+        ShardbackPart(v, part, 18, 18, grown / (float)GrowSteps, lit);
+        return v.Bake(new Vector2(18, 18));
+    }
+
+    static void ShardbackPart(Voxels v, int part, float x, float y, float grown, bool lit)
+    {
+        var hide = new Ramp(262, 0.24f, 0.38f);
+        var belly = new Ramp(28, 0.3f, 0.5f);
+        if (part == 0)
+        {
+            v.Ball(hide, x, y, 8, 3.8f, 3.7f, 4.4f).Ball(Amber, x + 1.6f, y - 0.6f, 12, 1);
+            v.Tube(Bone, x + 2.8f, y + 1.8f, 10, x + 5, y + 3.2f, 10, 0.8f, 0.4f).Tube(hide, x + 0.4f, y - 3, 9, x + 2.8f, y - 6.5f, 9, 0.6f, 0.4f);
+            return;
+        }
+        float r = part switch { 1 => 3.7f, 5 => 3.6f, 6 => 2.9f, _ => 4.1f };
+        for (int k = -1; k <= 1; k += 2) v.Tube(belly, x + k * 1.2f, y + r - 1.5f, 8 + k * 3, x + k * 1.4f, y + 4.2f, 8 + k * 3, 0.9f, 0.6f);
+        v.Ball(hide, x, y, 8, r, r, 5).Ball(belly, x, y + r * 0.55f, 11, r * 0.55f, 1.4f, 2.4f);
+        float tall = part switch { 1 => 7.5f, 2 => 10.5f, 3 => 7, 4 => 11, 5 => 7.5f, _ => 4.5f } * grown, foot = y - r + 1.6f, lean = part % 2 == 0 ? -1.5f : 0.6f;
+        var crystal = new Ramp(276, 0.55f, lit ? 0.6f : 0.44f);
+        if (tall < 1)
+        {
+            v.Ball(crystal, x, foot - 0.4f, 8, 1.5f);
+            return;
+        }
+        v.Tube(crystal, x, foot, 8, x + lean * grown, foot - tall, 8, part % 2 == 0 ? 2.3f : 1.6f, 0.5f);
+        v.Tube(new Ramp(296, 0.8f, lit ? 0.88f : 0.74f, true), x - 0.6f, foot - 1, 10.5f, x + lean * grown - 0.3f, foot - tall + 1, 9, 0.6f, 0.4f);
     }
 
     public static Sprite FloraSprite(Flora f, int variant)
@@ -391,21 +436,21 @@ public static class Models
             }
             case EntKind.Portal:
             {
-                Vector2 h = new(48, 72), mid = h + new Vector2(8, 4);
+                Vector2 h = new(28, 42), mid = h + new Vector2(8, 4);
                 var v = new Voxels((int)(h.X * 2) + 16, (int)(h.Y * 2) + 8, 22);
-                Ramp lit = frame == 0 ? Dark : Violet;
+                Ramp lit = frame switch { 0 => Dark, 1 => Violet, _ => Amber };
                 float foot = mid.Y + h.Y;
-                v.Box(Gun, 18, foot - 9, 0, mid.X * 2 - 18, foot, 18).Box(Steel, 26, foot - 14, 1, mid.X * 2 - 26, foot - 8, 19);
+                v.Box(Gun, 10, foot - 6, 0, mid.X * 2 - 10, foot, 18).Box(Steel, 15, foot - 9, 1, mid.X * 2 - 15, foot - 5, 19);
                 for (int i = 0; i < 96; i++)
                 {
                     float a = i / 96f * MathF.Tau, dx = MathF.Cos(a), dy = MathF.Sin(a);
-                    v.Ball(i % 12 < 2 ? Brass : i % 4 == 0 ? Gun : Steel, mid.X + dx * 44, mid.Y - 3 + dy * 63, 8, 6.4f, 6.4f, 7);
+                    v.Ball(i % 12 < 2 ? Brass : i % 4 == 0 ? Gun : Steel, mid.X + dx * 25, mid.Y - 3 + dy * 36, 8, 4.4f, 4.4f, 6);
                 }
                 for (int i = 0; i < 12; i++)
                 {
                     float a = (i + 0.5f) / 12 * MathF.Tau, dx = MathF.Cos(a), dy = MathF.Sin(a);
-                    v.Tube(Rust, mid.X + dx * 40, mid.Y - 3 + dy * 58, 12, mid.X + dx * 50, mid.Y - 3 + dy * 70, 10, 2.4f, 1.6f);
-                    v.Ball(lit, mid.X + dx * 44, mid.Y - 3 + dy * 63, 16, 2.6f, 2.6f, 3);
+                    v.Tube(Rust, mid.X + dx * 23, mid.Y - 3 + dy * 33, 12, mid.X + dx * 29, mid.Y - 3 + dy * 40, 10, 1.8f, 1.2f);
+                    v.Ball(lit, mid.X + dx * 25, mid.Y - 3 + dy * 36, 14, 1.9f, 1.9f, 3);
                 }
                 return v.Bake(mid);
             }
@@ -574,6 +619,7 @@ public static class Models
             case ShotKind.Ember: v.Ball(Amber, 8, 6, 4, 2); break;
             case ShotKind.Orb: v.Ball(new Ramp(330, 0.9f, 0.55f, true), 8, 6, 4, 3).Ball(White, 8, 6, 6.5f, 1.5f); break;
             case ShotKind.IceShard: v.Tube(new Ramp(200, 0.6f, 0.75f, true), 4, 6, 4, 11, 6, 4, 1.3f, 0.5f); break;
+            case ShotKind.Shard: v.Tube(new Ramp(286, 0.75f, 0.66f, true), 3, 6, 4, 12, 6, 4, 1.5f, 0.5f); break;
             case ShotKind.Bolt: v.Tube(Red, 5, 6, 4, 11, 6, 4, 0.9f); break;
             case ShotKind.Flame: v.Ball(Amber, 8, 6, 4, 2.6f).Ball(White, 8.5f, 6, 6, 1.3f); break;
             case ShotKind.Grenade: v.Ball(Olive, 8, 6, 4, 3).Box(Brass, 7, 2, 3, 9, 4, 5); break;

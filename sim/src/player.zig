@@ -16,7 +16,7 @@ const jump_vel: f32 = 290;
 const gravity: f32 = 900;
 const max_fall: f32 = 340;
 const dash_speed: f32 = 400;
-const dash_length: f32 = 0.17;
+pub const dash_length: f32 = 0.17;
 /// Seconds between dashes, by level.
 const dash_wait = [4]f32{ 0.55, 0.55, 0.42, 0.3 };
 /// Seconds of thrust between landings, by level of the jetpack.

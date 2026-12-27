@@ -6,8 +6,8 @@ const sim = @import("sim");
 const Client = @import("Client.zig");
 const Stats = @import("Stats.zig");
 const Worker = @import("Worker.zig");
+const sockets = @import("sockets.zig");
 const ServerProcess = @import("ServerProcess.zig");
-const linux = std.os.linux;
 const Io = std.Io;
 const net = Io.net;
 
@@ -101,7 +101,7 @@ pub fn main(init: std.process.Init) !u8 {
         var buf: [32]u8 = undefined;
         const listen = try std.fmt.bufPrint(&buf, "127.0.0.1:{d}", .{port});
         server = .{ .port = port, .child = try std.process.spawn(io, .{
-            .argv = &.{ options.server, listen, "--seed", "1" },
+            .argv = &.{ options.server, listen, "--seed", "1", "--players", ":memory:" },
             .stdin = .ignore,
             .stderr = if (options.verbose) .inherit else .ignore,
         }) };
@@ -110,7 +110,7 @@ pub fn main(init: std.process.Init) !u8 {
 
     try allowSockets(total);
     const clients = try arena.alloc(Client, total);
-    for (clients, 0..) |*c, i| c.* = .init(try connect(address), i);
+    for (clients, 0..) |*c, i| c.* = .init(try sockets.connect(address), i);
 
     const cpus = try std.Thread.getCpuCount();
     const count = @min(total, options.threads orelse std.math.clamp(total / 250, 1, @min(max_threads, @max(1, cpus / 2))));
@@ -160,24 +160,6 @@ fn allowSockets(count: usize) !void {
     if (limit.max < wanted) return error.OpenFileLimitTooLow;
     limit.cur = wanted;
     try std.posix.setrlimit(.NOFILE, limit);
-}
-
-fn connect(address: net.IpAddress) !linux.fd_t {
-    const kind = linux.SOCK.DGRAM | linux.SOCK.NONBLOCK | linux.SOCK.CLOEXEC;
-    switch (address) {
-        .ip4 => |a| {
-            const fd: linux.fd_t = @intCast(try Worker.check(linux.socket(linux.AF.INET, kind, 0)));
-            const to: linux.sockaddr.in = .{ .port = std.mem.nativeToBig(u16, a.port), .addr = @bitCast(a.bytes) };
-            _ = try Worker.check(linux.connect(fd, &to, @sizeOf(@TypeOf(to))));
-            return fd;
-        },
-        .ip6 => |a| {
-            const fd: linux.fd_t = @intCast(try Worker.check(linux.socket(linux.AF.INET6, kind, 0)));
-            const to: linux.sockaddr.in6 = .{ .port = std.mem.nativeToBig(u16, a.port), .flowinfo = 0, .addr = a.bytes, .scope_id = 0 };
-            _ = try Worker.check(linux.connect(fd, &to, @sizeOf(@TypeOf(to))));
-            return fd;
-        },
-    }
 }
 
 const Result = struct {

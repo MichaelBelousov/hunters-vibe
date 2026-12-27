@@ -9,8 +9,10 @@ const Trail = @This();
 
 /// Whatever oozes needs a corridor four tiles high, flows diagonally and climbs anything within reach. Its tile is the
 /// third of those four.
-pub const Gait = enum(u2) { ground, air, ooze };
-pub const gaits = @typeInfo(Gait).@"enum".field_names.len;
+/// Crawling takes the same room, but holds on to the wall behind it, so it goes anywhere.
+pub const Gait = enum(u2) { ground, air, ooze, crawl };
+/// Trails a room keeps. Only the unoxcyte oozes and crawls, never both at once, so those share the last.
+pub const gaits = 3;
 pub const Step = struct { x: i32, y: i32 };
 
 const far = std.math.maxInt(u16);
@@ -32,8 +34,12 @@ const around = [8]Step{
     .{ .x = -1, .y = -1 }, .{ .x = 1, .y = -1 }, .{ .x = -1, .y = 1 }, .{ .x = 1, .y = 1 },
 };
 
+fn oozing(gait: Gait) bool {
+    return gait == .ooze or gait == .crawl;
+}
+
 fn ways(gait: Gait) []const Step {
-    return if (gait == .ooze) &around else around[0..4];
+    return if (oozing(gait)) &around else around[0..4];
 }
 
 /// Room for the middle of a creature, whose feet are a tile lower.
@@ -64,15 +70,21 @@ pub fn roomy(f: *const Field, x: i32, y: i32) bool {
     return true;
 }
 
-/// Whether something oozing touches anything to hold on to.
+/// Whether something oozing lies on something, or floats.
+pub fn rests(f: *const Field, x: i32, y: i32) bool {
+    const m = f.at(x, y + 2).mat;
+    return m.flags().solid or m.flags().one_way or m == .ladder or f.at(x, y).fluid == .water;
+}
+
+/// Whether something oozing lies on something or has a wall or ladder beside it to climb.
 pub fn clings(f: *const Field, x: i32, y: i32) bool {
+    if (rests(f, x, y)) return true;
     var ny = y - 2;
-    while (ny <= y + 3) : (ny += 1) {
+    while (ny <= y + 1) : (ny += 1) {
         var nx = x - 2;
         while (nx <= x + 2) : (nx += 1) {
-            const c = f.at(nx, ny);
-            if (c.mat.flags().solid and (nx == x or ny <= y + 1)) return true;
-            if (c.mat == .ladder or (nx == x and (c.fluid == .water or (ny > y + 1 and c.mat.flags().one_way)))) return true;
+            const m = f.at(nx, ny).mat;
+            if (m.flags().solid or m == .ladder) return true;
         }
     }
     return false;
@@ -103,13 +115,13 @@ pub fn nearestRoomy(f: *const Field, at: Vec2, within: i32) ?Step {
 }
 
 fn fits(f: *const Field, gait: Gait, x: i32, y: i32) bool {
-    return if (gait == .ooze) roomy(f, x, y) else open(f, x, y);
+    return if (oozing(gait)) roomy(f, x, y) else open(f, x, y);
 }
 
 fn holds(f: *const Field, gait: Gait, x: i32, y: i32) bool {
     return switch (gait) {
         .ground => reachable(f, x, y),
-        .air => true,
+        .air, .crawl => true,
         .ooze => clings(f, x, y),
     };
 }
@@ -131,7 +143,7 @@ pub fn update(t: *Trail, f: *const Field, gait: Gait, goal: u32, at: Vec2, until
     var tail: usize = 1;
     var x0 = std.math.clamp(grid.truncTile(at.x), 0, f.w - 1);
     var y0 = std.math.clamp(grid.truncTile(at.y), 0, f.h - 1);
-    if (gait == .ooze) {
+    if (oozing(gait)) {
         const near = nearestRoomy(f, at, ooze_reach) orelse return;
         x0 = near.x;
         y0 = near.y;
@@ -183,4 +195,20 @@ pub fn ahead(t: *const Trail, f: *const Field, gait: Gait, from: Step, steps: us
         p = next;
     }
     return p;
+}
+
+/// Of the tiles next to this one that are closer to the goal, the one most in line with it, or null where there is no way.
+pub fn towards(t: *const Trail, f: *const Field, gait: Gait, from: Step, goal: Vec2) ?Step {
+    const here = t.distance(f, from) orelse return null;
+    var next = from;
+    var least = std.math.inf(f32);
+    for (ways(gait)) |a| {
+        const n: Step = .{ .x = from.x + a.x, .y = from.y + a.y };
+        if ((t.distance(f, n) orelse continue) >= here) continue;
+        const left = middle(n).dist(goal);
+        if (left >= least) continue;
+        least = left;
+        next = n;
+    }
+    return next;
 }

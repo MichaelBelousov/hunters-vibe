@@ -8,6 +8,7 @@ const Udp = @import("udp");
 const Swarm = @import("Swarm.zig");
 const Audience = @import("Audience.zig");
 const Flight = @import("Flight.zig");
+const Stats = @import("Stats.zig");
 const protocol = Udp.protocol;
 const linux = std.os.linux;
 const Io = std.Io;
@@ -23,13 +24,14 @@ const usage =
     \\usage: crowd [options]
     \\  --players 100,250,500,1000  how many share the room, one step after another
     \\  --weapons LEFT,RIGHT        what everyone holds, by default the two one-handed weapons that shoot most.
-    \\                              `list` shows all that shoot, and how much
+    \\                              `list` shows all that shoot, and how much, and
+    \\                              `mixed` gives everyone two of those at random
     \\  --hz 20                     updates per second to each player: 60 divided by a whole number
-    \\  --aim-bits 7                how finely bullets are aimed, from 3 to 16
     \\  --max-shots N               most shots in one update. Any more are left out, evenly
     \\  --room 4x2                  size of the room in screens. The largest ordinary one is 2x2 or 3x1
     \\  --replay yes                also fly every bullet the way a client would, and compare whom it hits. Only means
     \\                              something for weapons that shoot straight
+    \\  --loss 2                    how many of a hundred packets to the players get lost
     \\  --seconds 4                 game time to measure at each step
     \\
 ;
@@ -45,24 +47,26 @@ const max_wall_ns = 40 * std.time.ns_per_s;
 const max_players = 4000;
 /// Everything in flight, and everyone.
 const max_ents = 60_000;
-/// IPv4 and UDP.
-const headers = 28;
-/// Never dies, so the crowd stays as large as it is.
-const immortal = 1e9;
+const headers = Stats.Traffic.headers;
+/// What the room thinks everyone has. Health is kept here instead, so that the dead can start over at once and the crowd
+/// stays as large as it is.
+const immortal = 1e5;
+const full_health = 100;
+const max_tiles = 4096;
 
 const Options = struct {
     steps_buf: [16]usize = .{ 100, 250, 500, 1000 } ++ @as([12]usize, @splat(0)),
     steps_len: usize = 4,
     weapons: ?[2]WeaponType = null,
     list: bool = false,
+    mixed: bool = false,
     interval: usize = 3,
-    aim_bits: u5 = 7,
-    snap: bool = true,
     max_shots: usize = std.math.maxInt(usize),
     w: u16 = 4,
     h: u16 = 2,
     seconds: usize = 4,
     replay: bool = false,
+    loss: f32 = 0,
 
     fn parse(args: []const [:0]const u8) !Options {
         var o: Options = .{};
@@ -85,6 +89,10 @@ const Options = struct {
                     o.list = true;
                     continue;
                 }
+                if (std.mem.eql(u8, value, "mixed")) {
+                    o.mixed = true;
+                    continue;
+                }
                 var parts = std.mem.splitScalar(u8, value, ',');
                 var pair: [2]WeaponType = undefined;
                 for (&pair) |*w| w.* = std.meta.stringToEnum(WeaponType, parts.next() orelse return error.NeedsTwoWeapons) orelse return error.NoSuchWeapon;
@@ -95,11 +103,6 @@ const Options = struct {
                 const hz = try std.fmt.parseInt(usize, value, 10);
                 if (hz == 0 or rate % hz != 0) return error.NotAFractionOf60;
                 o.interval = rate / hz;
-            } else if (std.mem.eql(u8, name, "--snap")) {
-                o.snap = std.mem.eql(u8, value, "yes");
-            } else if (std.mem.eql(u8, name, "--aim-bits")) {
-                o.aim_bits = try std.fmt.parseInt(u5, value, 10);
-                if (o.aim_bits < 3 or o.aim_bits > 16) return error.BadArgument;
             } else if (std.mem.eql(u8, name, "--max-shots")) {
                 o.max_shots = try std.fmt.parseInt(usize, value, 10);
             } else if (std.mem.eql(u8, name, "--room")) {
@@ -109,6 +112,9 @@ const Options = struct {
                 if (o.w == 0 or o.h == 0 or o.w > 16 or o.h > 16) return error.BadRoomSize;
             } else if (std.mem.eql(u8, name, "--replay")) {
                 o.replay = std.mem.eql(u8, value, "yes");
+            } else if (std.mem.eql(u8, name, "--loss")) {
+                o.loss = try std.fmt.parseFloat(f32, value) / 100;
+                if (!(o.loss >= 0 and o.loss <= 0.5)) return error.BadArgument;
             } else if (std.mem.eql(u8, name, "--seconds")) {
                 o.seconds = try std.fmt.parseInt(usize, value, 10);
                 if (o.seconds == 0) return error.BadArgument;
@@ -144,13 +150,15 @@ const Bot = struct {
         if (random.uintLessThan(u8, rate / 4) != 0) return;
         b.target = random.uintLessThan(usize, crowd);
         const r = random.int(u8);
-        b.buttons = .{ .left = r & 3 == 0, .right = r & 3 == 1, .jump = r & 4 != 0, .down = r & 56 == 0, .fire_l = true, .fire_r = true };
+        b.buttons = .{ .left = r & 3 == 0, .right = r & 3 == 1, .jump = r & 4 != 0, .down = r & 56 == 0, .dash = r & 192 == 0, .fire_l = true, .fire_r = true };
     }
 };
 
 fn arm(r: *sim.Room, e: *sim.entity.Ent, weapons: [2]WeaponType, random: std.Random) !void {
     const p = r.playerOf(e).?;
     p.bag.len = 0;
+    _ = sim.Room.give(e, p, .ability, @backingInt(sim.Ability.phase_dash), .{});
+    if (!p.has(.phase_dash)) return error.CannotDash;
     for (weapons) |w| {
         if (sim.Room.give(e, p, .weapon, @backingInt(w), .{}) != 0) return error.NoRoomForWeapon;
     }
@@ -168,13 +176,8 @@ fn arm(r: *sim.Room, e: *sim.entity.Ent, weapons: [2]WeaponType, random: std.Ran
         }
     }
     e.hp = immortal;
-    e.max_hp = immortal;
-}
-
-fn mags(p: *sim.entity.Player) [2]i32 {
-    var out: [2]i32 = @splat(0);
-    for (&out, 0..) |*m, x| m.* = if (p.bag.hand(@intCast(x))) |i| i.weapon.mag else 0;
-    return out;
+    // Room for health to come back.
+    e.max_hp = 2 * immortal;
 }
 
 /// Bullets a second from one of these, held down.
@@ -221,12 +224,10 @@ fn rateWeapons(gpa: std.mem.Allocator, buf: *[sim.defs.count(WeaponType)]Rated) 
 }
 
 const Inbox = struct {
-    packets: u64 = 0,
-    bytes: u64 = 0,
+    traffic: Stats.Traffic = .{},
 
     pub fn receive(b: *Inbox, _: Address, data: []const u8, _: *Udp) void {
-        b.packets += 1;
-        b.bytes += data.len + headers;
+        b.traffic.add(data.len);
     }
 };
 
@@ -239,100 +240,199 @@ const Replay = struct {
     /// Whom each bullet really hit, and whom the client thinks.
     hits: [2]std.ArrayList(u16) = @splat(.empty),
     /// Fired since the last picture.
-    fired: std.ArrayList(struct { hand: u1, turn: u8, aim: f32, offset: Vec2, bullet: Flight.Bullet }) = .empty,
+    fired: std.ArrayList(struct { shot: Swarm.Shot, offset: Vec2, bullet: Flight.Bullet, turn: ?u8 = null }) = .empty,
+    /// How many shots of each player the client was told of with this picture.
+    heard: []u8,
+    known: Swarm.Guns = .{},
+    /// News of more guns, and the picture it arrives with.
+    coming: ?struct { guns: Swarm.Guns, due: u32 } = null,
     before: []Swarm.Body,
     now: []Swarm.Body,
+    /// How far everyone went between the last two pictures, for when the next one is lost.
+    pace: []Vec2,
     between: []Vec2,
+    /// What the client thinks is left of everyone, and whether that is nothing. It shows a little until the server says
+    /// they are dead.
+    health: []f32,
+    finished: []bool,
+    dash_left: []f32,
+    safe: []bool,
+    /// Whose health came with this picture.
+    beats: std.ArrayList(u16) = .empty,
+    /// Deaths on their way, and the picture they arrive with.
+    deaths: std.ArrayList(struct { who: u16, due: u32 }) = .empty,
+    due: u32 = 0,
     off: std.ArrayList(f32) = .empty,
+    loss: f32,
+    prng: std.Random.DefaultPrng = .init(11),
 
-    const Verdict = struct { bullets: u64 = 0, right: u64 = 0, hit: u64 = 0, mean_off: f32 = 0, worst_off: f32 = 0, lost: f32 = 0 };
+    const Verdict = struct {
+        bullets: u64 = 0,
+        right: u64 = 0,
+        hit: u64 = 0,
+        unseen: u64 = 0,
+        mean_off: f32 = 0,
+        worst_off: f32 = 0,
+        deaths: u64 = 0,
+        /// Deaths that the client saw coming, and those it expected but that did not happen.
+        expected: u64 = 0,
+        mistaken: u64 = 0,
+    };
 
-    fn init(gpa: std.mem.Allocator, shape: Swarm.Shape, size: Vec2, count: usize) !Replay {
-        const blank: Swarm.Body = .{ .pos = .zero, .aim = 0, .health = 1, .anim = 0 };
-        var r: Replay = .{
+    fn init(gpa: std.mem.Allocator, shape: Swarm.Shape, size: Vec2, count: usize, loss: f32) !Replay {
+        const r: Replay = .{
             .gpa = gpa,
             .shape = shape,
             .truth = .{ .size = size, .damage = try gpa.alloc(f32, count) },
             .client = .{ .size = size, .damage = try gpa.alloc(f32, count) },
             .before = try gpa.alloc(Swarm.Body, count),
             .now = try gpa.alloc(Swarm.Body, count),
+            .pace = try gpa.alloc(Vec2, count),
             .between = try gpa.alloc(Vec2, count),
+            .health = try gpa.alloc(f32, count),
+            .finished = try gpa.alloc(bool, count),
+            .dash_left = try gpa.alloc(f32, count),
+            .safe = try gpa.alloc(bool, count),
+            .heard = try gpa.alloc(u8, count),
+            .loss = loss,
         };
-        for ([_]*Flight{ &r.truth, &r.client }) |f| @memset(f.damage, 0);
-        @memset(r.before, blank);
-        @memset(r.now, blank);
+        for ([_][]f32{ r.truth.damage, r.client.damage, r.dash_left }) |f| @memset(f, 0);
+        @memset(r.now, .{ .pos = .zero, .aim = 0, .health = 1, .anim = 0 });
+        @memset(r.pace, .zero);
+        @memset(r.health, full_health);
+        @memset(r.finished, false);
         return r;
     }
 
-    fn deinit(r: *Replay) void {
-        for ([_]*Flight{ &r.truth, &r.client }) |f| {
-            r.gpa.free(f.damage);
-            f.bullets.deinit(r.gpa);
-        }
-        for (&r.hits) |*h| h.deinit(r.gpa);
-        r.fired.deinit(r.gpa);
-        r.off.deinit(r.gpa);
-        r.gpa.free(r.before);
-        r.gpa.free(r.now);
-        r.gpa.free(r.between);
-    }
-
-    fn fire(r: *Replay, who: u16, hand: u1, turn: u8, aim: f32, from: Vec2, s: *const sim.entity.Ent) !void {
-        const shot = &s.data.shot;
+    fn fire(r: *Replay, by: Swarm.Shot, from: Vec2, s: *const sim.entity.Ent) !void {
+        const o = &s.data.shot;
         const bullet: Flight.Bullet = .{
             .id = @intCast(r.hits[0].items.len),
-            .owner = who,
+            .owner = by.player,
             .pos = s.pos,
             .vel = s.vel,
             .half = s.half.x,
-            .life = shot.life,
-            .gravity = shot.gravity,
-            .damage = shot.damage,
+            .life = o.life,
+            .gravity = o.gravity,
+            .damage = o.damage,
         };
         for (&r.hits) |*h| try h.append(r.gpa, Flight.flying);
-        try r.fired.append(r.gpa, .{ .hand = hand, .turn = turn, .aim = aim, .offset = s.pos.sub(from), .bullet = bullet });
+        try r.fired.append(r.gpa, .{ .shot = by, .offset = s.pos.sub(from), .bullet = bullet });
         try r.truth.bullets.append(r.gpa, bullet);
     }
 
-    /// Lets the client play the time since the last picture, now that the next has come. It knows how many shots each
-    /// hand made but not when, so it spreads them out.
-    fn show(r: *Replay, swarm: *const Swarm, interval: usize) !void {
+    fn isLost(r: *Replay) bool {
+        return r.prng.random().float(f32) < r.loss;
+    }
+
+    pub fn beat(r: *Replay, who: u16) !void {
+        try r.beats.append(r.gpa, who);
+    }
+
+    pub fn shot(r: *Replay, s: Swarm.Shot) !void {
+        for (r.fired.items) |*f| {
+            if (f.shot.player == s.player and f.shot.weapon == s.weapon and @abs(f.shot.angle - s.angle) < 0.001) f.turn = r.heard[s.player];
+        }
+        r.heard[s.player] += 1;
+    }
+
+    pub fn guns(r: *Replay, g: Swarm.Guns) !void {
+        r.coming = .{ .guns = g, .due = r.due };
+    }
+
+    pub fn event(r: *Replay, e: Swarm.Event) !void {
+        switch (e) {
+            .dash => |d| r.dash_left[d.who] = sim.player.dash_length,
+            .status => |c| r.now[c.who].status = c.now,
+            // Only to look at. What they do to anyone's health comes with the next correction.
+            else => {},
+        }
+    }
+
+    pub fn died(r: *Replay, who: u16) !void {
+        try r.deaths.append(r.gpa, .{ .who = who, .due = r.due });
+    }
+
+    pub fn tile(_: *Replay, _: Swarm.Tile) !void {}
+
+    /// Lets the client play the time since the last picture, now that the next has come. It knows how many shots
+    /// everyone made but not when, so it spreads them out. Whoever is missing from it goes on as before and does not shoot.
+    fn show(r: *Replay, swarm: *const Swarm, news: usize, picture: u32, interval: usize, v: *Verdict) !void {
         std.mem.swap([]Swarm.Body, &r.before, &r.now);
-        @memcpy(r.now, r.before);
-        for (0..swarm.len) |i| try Swarm.read(r.shape, swarm.part(i), r.now);
+        for (r.now, r.before, r.pace) |*n, b, pace| {
+            n.* = b;
+            n.pos = b.pos.add(pace);
+        }
+        for (0..news) |i| {
+            r.due = picture;
+            // Sent again with every picture until it arrives.
+            for (0..16) |_| {
+                if (!r.isLost()) break;
+                r.due += 1;
+            }
+            try Swarm.readNews(r.shape, swarm.newsPart(i), r);
+        }
+        if (r.coming) |c| if (c.due <= picture) {
+            r.known = c.guns;
+            r.coming = null;
+        };
+        @memset(r.heard, 0);
+        for (0..swarm.len) |i| {
+            if (!r.isLost()) try Swarm.read(r.shape, swarm.part(i), r.now, &r.known, r);
+        }
+        for (r.pace, r.before, r.now) |*pace, a, *b| {
+            pace.* = b.pos.sub(a.pos);
+            if (pace.len() > 64) pace.* = .zero;
+        }
         for (1..interval + 1) |j| {
-            const part = @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(interval));
-            for (r.between, r.before, r.now) |*p, a, b| p.* = a.pos.lerp(b.pos, part);
-            r.client.step(r.between, r.hits[1].items);
+            const left = 1 - @as(f32, @floatFromInt(j)) / @as(f32, @floatFromInt(interval));
+            for (r.between, r.now, r.pace) |*p, b, pace| p.* = b.pos.sub(pace.scale(left));
+            for (r.safe, r.dash_left) |*s, *d| {
+                s.* = d.* > 0;
+                d.* -= sim.player.dt;
+            }
+            r.client.step(r.between, r.safe, r.hits[1].items);
+            for (r.health, r.client.damage, r.now, r.safe, r.finished) |*h, *lost, *b, safe, *finished| {
+                h.* -= lost.*;
+                lost.* = 0;
+                if (b.status.burning and !safe) h.* -= sim.Room.burn_damage * sim.player.dt;
+                if (h.* > 0) continue;
+                h.* = 1;
+                finished.* = true;
+            }
             for (r.fired.items) |f| {
-                const who = &r.now[f.bullet.owner];
-                const shots = who.fired[f.hand];
-                if (f.turn >= shots or j != (f.turn + 1) * interval / (@as(usize, shots) + 1) + 1) continue;
+                const turn = f.turn orelse continue;
+                if (j != (turn + 1) * interval / (@as(usize, r.heard[f.shot.player]) + 1) + 1) continue;
                 var b = f.bullet;
-                // The same spread, around the aim that was sent.
-                const turn: Vec2 = .polar(who.aim - f.aim);
-                b.vel = .init(b.vel.x * turn.x - b.vel.y * turn.y, b.vel.x * turn.y + b.vel.y * turn.x);
                 b.pos = r.between[b.owner].add(f.offset);
                 try r.client.bullets.append(r.gpa, b);
             }
         }
-        r.fired.clearRetainingCapacity();
-    }
-
-    /// Notes how far off the client's idea of everyone's health is, as if it was then put right.
-    fn correct(r: *Replay, v: *Verdict) !void {
-        for (r.truth.damage, r.client.damage) |*a, *b| {
-            try r.off.append(r.gpa, @abs(a.* - b.*));
-            v.lost += a.*;
-            a.* = 0;
-            b.* = 0;
+        for (r.fired.items) |f| {
+            if (f.turn == null) r.hits[1].items[f.bullet.id] = Flight.unseen;
         }
-    }
-
-    /// Starts counting from here, with everyone's health known.
-    fn begin(r: *Replay) void {
-        for ([_]*Flight{ &r.truth, &r.client }) |f| @memset(f.damage, 0);
-        r.off.clearRetainingCapacity();
+        r.fired.clearRetainingCapacity();
+        var i: usize = 0;
+        while (i < r.deaths.items.len) {
+            const d = r.deaths.items[i];
+            if (d.due > picture) {
+                i += 1;
+                continue;
+            }
+            v.deaths += 1;
+            v.expected += @intFromBool(r.finished[d.who]);
+            r.finished[d.who] = false;
+            r.health[d.who] = full_health;
+            _ = r.deaths.swapRemove(i);
+        }
+        for (r.beats.items) |who| {
+            const real = r.now[who].health * full_health;
+            try r.off.append(r.gpa, @abs(real - r.health[who]));
+            v.mistaken += @intFromBool(r.finished[who]);
+            r.finished[who] = false;
+            r.health[who] = real;
+        }
+        r.beats.clearRetainingCapacity();
     }
 
     fn judge(r: *Replay, v: *Verdict) void {
@@ -341,17 +441,71 @@ const Replay = struct {
             v.bullets += 1;
             v.hit += @intFromBool(a != Flight.nobody);
             v.right += @intFromBool(a == b);
+            v.unseen += @intFromBool(b == Flight.unseen);
         }
         if (r.off.items.len == 0) return;
         std.mem.sort(f32, r.off.items, {}, std.sort.asc(f32));
         var total: f32 = 0;
         for (r.off.items) |o| total += o;
-        const n: f32 = @floatFromInt(r.off.items.len);
-        v.mean_off = total / n;
-        v.lost /= n;
+        v.mean_off = total / @as(f32, @floatFromInt(r.off.items.len));
         v.worst_off = r.off.items[r.off.items.len * 99 / 100];
     }
 };
+
+/// News of the last pictures, for those who have not got it yet.
+const Archive = struct {
+    kept: [span]Issue = @splat(.{}),
+    /// The pictures whose news each player lacks.
+    missing: []u16,
+    /// Never arrived.
+    dropped: u64 = 0,
+
+    const span = 16;
+    const Issue = struct { parts: usize = 0, lens: [Swarm.max_news_parts]usize = undefined, data: [Swarm.max_news_parts][protocol.max_packet]u8 = undefined };
+
+    fn add(a: *Archive, picture: usize, swarm: *const Swarm, parts: usize) void {
+        const slot: u4 = @intCast(picture % span);
+        const bit = @as(u16, 1) << slot;
+        const issue = &a.kept[slot];
+        issue.parts = parts;
+        for (0..parts) |i| {
+            const data = swarm.newsPart(i);
+            issue.lens[i] = data.len;
+            @memcpy(issue.data[i][0..data.len], data);
+        }
+        for (a.missing) |*m| {
+            a.dropped += @intFromBool(m.* & bit != 0);
+            m.* = if (parts > 0) m.* | bit else m.* & ~bit;
+        }
+    }
+};
+
+/// Notes what the room showed since last time, except for what clients can tell themselves. Beams last, so they are only
+/// told of when `steady`.
+fn collect(gpa: std.mem.Allocator, room: *sim.Room, steady: bool, events: *std.ArrayList(Swarm.Event)) !usize {
+    for (room.fx.slice()) |f| {
+        const circle: Swarm.Circle = .{ .at = f.a, .radius = f.b.x };
+        const line: Swarm.Line = .{ .from = f.a, .to = f.b };
+        try events.append(gpa, switch (f.kind) {
+            .explosion => .{ .explosion = circle },
+            .fireball => .{ .fireball = circle },
+            .pulse => .{ .pulse = circle },
+            .tracer => .{ .tracer = line },
+            .arc => .{ .arc = line },
+            .beam => if (steady) .{ .beam = line } else continue,
+            .frost => if (steady) .{ .frost = line } else continue,
+            .slash => .{ .slash = .{ .from = f.a, .to = f.a.add(f.b) } },
+            .teleport => .{ .teleport = f.a },
+            else => continue,
+        });
+    }
+    defer room.fx.len = 0;
+    return room.fx.len;
+}
+
+fn statusOf(e: *const sim.entity.Ent) Swarm.Status {
+    return .{ .burning = e.burn > 0, .wet = e.wet > 0, .stunned = e.stun > 0, .frozen = e.frozen > 0 };
+}
 
 const Result = struct {
     ticks: u64 = 0,
@@ -364,12 +518,16 @@ const Result = struct {
     shots: u64 = 0,
     shots_told: u64 = 0,
     shots_due: u64 = 0,
-    out_packets: u64 = 0,
-    out_bytes: u64 = 0,
+    out: Stats.Traffic = .{},
     bits: u64 = 0,
     bullet_bits: u64 = 0,
     beat_bits: u64 = 0,
-    in: Inbox = .{},
+    event_bits: u64 = 0,
+    news_bytes: u64 = 0,
+    news_dropped: u64 = 0,
+    deaths: u64 = 0,
+    health_lost: f64 = 0,
+    in: Stats.Traffic = .{},
     arrived: u64 = 0,
     /// What today's format would send: every bullet in every update, 24 times a second.
     today_bytes: u64 = 0,
@@ -390,24 +548,45 @@ fn threadTime() u64 {
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
 
+/// The network between the room and the players.
+const Post = struct {
+    udp: *Udp,
+    loss: f32,
+    prng: std.Random.DefaultPrng = .init(5),
+
+    /// Returns whether it arrives.
+    fn send(p: *Post, to: Address, data: []const u8, res: *Result) bool {
+        res.out.add(data.len);
+        if (p.loss > 0 and p.prng.random().float(f32) < p.loss) return false;
+        p.udp.send(to, data);
+        return true;
+    }
+};
+
 /// Bytes on the wire for this much data.
 fn wire(payload: usize) u64 {
     return payload + headers * (std.math.divCeil(usize, payload, protocol.max_packet) catch unreachable);
 }
 
-fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponType, count: usize) !Result {
+/// Above one of the rows of platforms.
+fn somewhere(random: std.Random, o: *const Options) Vec2 {
+    const row: f32 = @floatFromInt(9 * random.intRangeAtMost(u16, 1, o.h * cell_h / 9 - 1));
+    const width: f32 = @floatFromInt(o.w * cell_w * sim.grid.tile);
+    return .init(16 + random.float(f32) * (width - 32), (row - 3) * sim.grid.tile);
+}
+
+fn play(io: Io, parent: std.mem.Allocator, o: *const Options, weapons: ?[2]WeaponType, rated: []const Rated, count: usize) !Result {
+    var arena: std.heap.ArenaAllocator = .init(parent);
+    defer arena.deinit();
+    const gpa = arena.allocator();
     var prng: std.Random.DefaultPrng = .init(count);
     const random = prng.random();
     var room = try makeRoom(gpa, o.w, o.h, count);
-    defer room.deinit(gpa);
     const bots = try gpa.alloc(Bot, count);
-    defer gpa.free(bots);
     for (bots, 0..) |*b, i| {
-        const row: f32 = @floatFromInt(9 * random.intRangeAtMost(u16, 1, o.h * cell_h / 9 - 1));
-        const x = 16 + random.float(f32) * (room.width() - 32);
-        const e = room.enter(.init(@intCast(i + 1), 1), .init(x, (row - 3) * sim.grid.tile)) orelse return error.RoomFull;
+        const e = room.enter(.init(@intCast(i + 1), 1), somewhere(random, o)) orelse return error.RoomFull;
         b.* = .{ .uid = e.uid };
-        try arm(&room, e, weapons, random);
+        try arm(&room, e, weapons orelse .{ rated[random.uintLessThan(usize, rated.len)].weapon, rated[random.uintLessThan(usize, rated.len)].weapon }, random);
     }
 
     const any: Address = .{ .ip4 = .loopback(0) };
@@ -416,9 +595,7 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
     const udp = try Udp.create(gpa, socket.handle);
     defer udp.destroy();
     const fds = try gpa.alloc(linux.fd_t, count);
-    defer gpa.free(fds);
     const addresses = try gpa.alloc(Address, count);
-    defer gpa.free(addresses);
     var ticker: std.atomic.Value(u32) = .init(0);
     var stands: [4]Audience = undefined;
     var threads: [4]std.Thread = undefined;
@@ -441,25 +618,28 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
     }
 
     const positions = try gpa.alloc(sim.Vec2, count);
-    defer gpa.free(positions);
     const bodies = try gpa.alloc(Swarm.Body, count);
-    defer gpa.free(bodies);
     for (positions) |*p| p.* = .zero;
     const swarm = try gpa.create(Swarm);
-    defer gpa.destroy(swarm);
     swarm.len = 0;
-    var fastest: f32 = 1;
-    for (weapons) |w| fastest = @min(fastest, w.info().cooldown);
-    // Rounded so that upgrades which quicken a weapon a little still fit.
-    const between_shots = @max(1, @as(usize, @intFromFloat(fastest * rate)));
-    const shape: Swarm.Shape = .init(room.width(), room.height(), std.math.divCeil(usize, o.interval, between_shots) catch unreachable, o.aim_bits, rate / o.interval);
-    const fired = try gpa.alloc([2]u8, count);
-    defer gpa.free(fired);
-    @memset(fired, .{ 0, 0 });
-    const shot_aim = try gpa.alloc(f32, count);
-    defer gpa.free(shot_aim);
-    var replay: ?Replay = if (o.replay) try .init(gpa, shape, .init(room.width(), room.height()), count) else null;
-    defer if (replay) |*r| r.deinit();
+    const shape: Swarm.Shape = .init(room.width(), room.height(), count, rate / o.interval);
+    var shots: std.ArrayList(Swarm.Shot) = .empty;
+    var guns: Swarm.Guns = .{};
+    var new_guns = false;
+    var replay: ?Replay = if (o.replay) try .init(gpa, shape, .init(room.width(), room.height()), count, o.loss) else null;
+
+    const safe = try gpa.alloc(bool, count);
+    const health = try gpa.alloc(f32, count);
+    @memset(health, full_health);
+    const told = try gpa.alloc(Swarm.Status, count);
+    @memset(told, .{});
+    var events: std.ArrayList(Swarm.Event) = .empty;
+    var deaths: std.ArrayList(u16) = .empty;
+    const archive = try gpa.create(Archive);
+    archive.* = .{ .missing = try gpa.alloc(u16, count) };
+    @memset(archive.missing, 0);
+    var post: Post = .{ .udp = udp, .loss = o.loss };
+    var fx_waiting: usize = 0;
 
     var res: Result = .{};
     var inbox: Inbox = .{};
@@ -471,7 +651,8 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
         if (t == warmup_ticks + 1) {
             res = .{};
             inbox = .{};
-            if (replay) |*r| r.begin();
+            archive.dropped = 0;
+            if (replay) |*r| r.off.clearRetainingCapacity();
             for (&stands) |*a| arrived_before += a.packets.load(.monotonic);
             from = Io.Timestamp.now(io, .awake).nanoseconds;
         }
@@ -479,6 +660,7 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
         const cpu0 = threadTime();
         try udp.receiveUntil(next, &inbox);
         const cpu1 = threadTime();
+        const group = t % o.interval;
 
         const crowd = room.ents();
         for (crowd) |*e| if (e.data == .player) {
@@ -491,72 +673,119 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
             const b = &bots[i];
             b.think(random, count);
             b.seq += 1;
-            const exact = positions[b.target].sub(e.pos).add(.init(0.1, 0)).angle();
-            const angle = if (o.snap) shape.snap(exact) else exact;
-            const before = mags(p);
+            const angle = positions[b.target].sub(e.pos).add(.init(0.1, 0)).angle();
             const had = room.freshEnts().len;
+            const dashing = p.move.dash_time > 0;
             const buttons = b.buttons;
             _ = room.stepPlayer(e, .{ .seq = b.seq, .buttons = buttons, .aim = @intFromFloat(@mod(angle / std.math.tau, 1) * 65535) });
+            if (!dashing and p.move.dash_time > 0) {
+                const way = @round(@mod(p.move.dash_dir.angle() / std.math.tau, 1) * 8);
+                try events.append(gpa, .{ .dash = .{ .who = i, .way = @truncate(@as(u32, @intFromFloat(way))) } });
+            }
+            fx_waiting += try collect(gpa, &room, group == 0, &events);
             const made = room.freshEnts()[had..];
-            const after = mags(p);
-            const both = after[0] < before[0] and after[1] < before[1];
-            for (made, 0..) |*s, k| {
-                if (s.kind != .shot) continue;
-                res.bullets += 1;
-                const hand: u1 = if (both) @intFromBool(k >= made.len / 2) else @intFromBool(after[1] < before[1]);
-                if (replay) |*r| try r.fire(i, hand, fired[i][hand], angle, e.pos, s);
+            for (room.fired.slice(), 1..) |f, k| {
+                const s: Swarm.Shot = .{ .player = i, .weapon = f.weapon, .angle = f.angle };
+                try shots.append(gpa, s);
+                if (guns.add(f.weapon)) new_guns = true;
+                const end = if (k < room.fired.len) room.fired.slice()[k].uid else room.next_uid;
+                for (made) |*m| {
+                    if (m.kind != .shot or m.uid < f.uid or m.uid >= end) continue;
+                    res.bullets += 1;
+                    if (replay) |*r| try r.fire(s, e.pos, m);
+                }
             }
-            for (before, after, 0..) |was, is, hand| {
-                if (is >= was) continue;
-                fired[i][hand] = @min(fired[i][hand] + 1, shape.mostFired());
-                shot_aim[i] = angle;
-                res.shots += 1;
-            }
+            res.shots += room.fired.len;
+            room.fired.len = 0;
         }
+        // Whatever a player fired has a lower number.
+        const first_new = room.next_uid;
         room.tick();
-        for (room.ents()) |*e| if (e.data == .player) {
+        for (room.ents()) |*e| {
+            if (e.kind == .shot and e.uid >= first_new) try events.append(gpa, .{ .shot = .{ .at = e.pos, .kind = e.shotKind().?, .angle = e.vel.angle(), .speed = e.vel.len() } });
+        }
+        fx_waiting += try collect(gpa, &room, group == 0, &events);
+        for (room.ents()) |*e| {
+            const p = room.playerOf(e) orelse continue;
+            const h = &health[e.data.player];
+            const change = e.hp - immortal;
             e.hp = immortal;
-        };
+            res.health_lost += @max(0, -change);
+            h.* = @min(full_health, h.* + change);
+            if (h.* > 0) continue;
+            h.* = full_health;
+            res.deaths += 1;
+            try deaths.append(gpa, e.data.player);
+            e.pos = somewhere(random, o);
+            p.move.pos = e.pos;
+            p.move.vel = .zero;
+            e.burn = 0;
+        }
         res.in_flight += room.ents().len - count;
         const cpu2 = threadTime();
 
-        const group = t % o.interval;
+        var news: usize = 0;
+        const picture = t / o.interval;
         if (group == 0) {
-            var due: usize = 0;
-            for (fired) |f| due += @as(usize, f[0]) + f[1];
+            std.mem.sort(Swarm.Shot, shots.items, {}, Swarm.Shot.before);
             // Shots over the limit are left out evenly, by counting up to a whole one.
+            const due = shots.items.len;
+            const most = @min(due, o.max_shots);
+            var kept: usize = 0;
             var share: usize = 0;
-            for (fired) |*f| for (f) |*n| {
-                res.shots_due += n.*;
-                if (due > o.max_shots) {
-                    share += n.* * o.max_shots;
-                    n.* = @intCast(share / due);
-                    share %= due;
-                }
-                res.shots_told += n.*;
-            };
+            for (shots.items) |s| {
+                share += most;
+                if (share < due) continue;
+                share -= due;
+                shots.items[kept] = s;
+                kept += 1;
+            }
+            res.shots_due += due;
+            res.shots_told += kept;
             for (room.ents()) |*e| {
                 const p = room.playerOf(e) orelse continue;
                 const i = e.data.player;
-                const shoots = fired[i][0] + fired[i][1] > 0;
-                bodies[i] = .{ .pos = e.pos, .aim = if (shoots) shot_aim[i] else e.angle, .fired = fired[i], .health = e.hp / e.max_hp, .anim = e.look(p).anim };
+                const status = statusOf(e);
+                if (status != told[i]) try events.append(gpa, .{ .status = .{ .who = i, .now = status } });
+                told[i] = status;
+                bodies[i] = .{ .pos = e.pos, .aim = e.angle, .health = health[i] / full_health, .anim = e.look(p).anim, .status = status };
             }
-            try swarm.write(shape, @intCast(t / o.interval), bodies);
-            @memset(fired, .{ 0, 0 });
+            try swarm.write(shape, @intCast(picture), bodies, shots.items[0..kept], &guns, events.items);
+            shots.clearRetainingCapacity();
+            events.clearRetainingCapacity();
+            const changed = room.field.changed();
+            var tiles: [max_tiles]Swarm.Tile = undefined;
+            const some = @min(changed.len, max_tiles);
+            for (tiles[0..some], changed[0..some]) |*out, at| out.* = .{ .at = at, .cell = protocol.tileBits(room.field.cells[at]) };
+            news = try swarm.writeNews(shape, @intCast(picture), if (new_guns) guns.slice() else &.{}, deaths.items, tiles[0..some]);
+            room.field.settle(some);
+            res.today_bytes += count * some * protocol.tile_size * 2;
+            new_guns = false;
+            deaths.clearRetainingCapacity();
+            archive.add(picture, swarm, news);
+            room.volley = @intCast(picture);
         }
         // Each picture goes out over the ticks until the next, to an equal part of the crowd in each.
         var i = group;
         if (swarm.len > 0) while (i < count) : (i += o.interval) {
             swarm.address(bots[i].seq, &room.players[i].move, 100, 100);
             for (0..swarm.len) |k| {
-                const data = swarm.part(k);
-                udp.send(addresses[i], data);
-                res.out_packets += 1;
-                res.out_bytes += data.len + headers;
+                _ = post.send(addresses[i], swarm.part(k), &res);
+            }
+            for (&archive.kept, 0..) |*issue, slot| {
+                const bit = @as(u16, 1) << @intCast(slot);
+                if (archive.missing[i] & bit == 0) continue;
+                var whole = true;
+                for (issue.data[0..issue.parts], issue.lens[0..issue.parts]) |*data, len| {
+                    whole = post.send(addresses[i], data[0..len], &res) and whole;
+                    res.news_bytes += len;
+                }
+                if (whole) archive.missing[i] &= ~bit;
             }
             res.bits += swarm.bits;
             res.bullet_bits += swarm.bullet_bits;
             res.beat_bits += swarm.beat_bits;
+            res.event_bits += swarm.event_bits;
         };
         udp.flush();
         const cpu3 = threadTime();
@@ -564,23 +793,25 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
 
         res.rules_ns += cpu2 - cpu1;
         res.network_ns += cpu1 - cpu0 + cpu3 - cpu2;
-        if (t % 5 == 0 or t % 5 == 2) res.today_bytes += count * wire(90 + room.ents().len * protocol.ent_size + room.fx.len * protocol.fx_size);
-        if (t % 3 == 0) room.fx.len = 0;
+        const fx_shown: usize = @min(fx_waiting, sim.Room.max_fx);
+        if (t % 5 == 0 or t % 5 == 2) res.today_bytes += count * wire(90 + room.ents().len * protocol.ent_size + fx_shown * protocol.fx_size);
+        if (t % 3 == 0) fx_waiting = 0;
         res.ticks += 1;
         if (replay) |*r| {
             for (room.ents()) |*e| if (e.data == .player) {
                 positions[e.data.player] = e.pos;
+                safe[e.data.player] = room.playerOf(e).?.move.dash_time > 0;
             };
-            r.truth.step(positions, r.hits[0].items);
-            if (group == 0) try r.show(swarm, o.interval);
-            if (t > warmup_ticks and (t - warmup_ticks) % rate == 0) try r.correct(&res.replay);
+            r.truth.step(positions, safe, r.hits[0].items);
+            if (group == 0) try r.show(swarm, news, @intCast(picture), o.interval, &res.replay);
         }
         if (t > warmup_ticks and Io.Timestamp.now(io, .awake).nanoseconds - began > max_wall_ns) break;
     }
     // Lets the last packets arrive.
     try io.sleep(.fromMilliseconds(50), .awake);
     res.wall_ns = Io.Timestamp.now(io, .awake).nanoseconds - from;
-    res.in = inbox;
+    res.in = inbox.traffic;
+    res.news_dropped = archive.dropped;
     for (&stands) |*a| {
         res.arrived += a.packets.load(.monotonic);
         if (a.failure) |e| std.log.warn("a player could not send: {t}", .{e});
@@ -591,10 +822,14 @@ fn play(io: Io, gpa: std.mem.Allocator, o: *const Options, weapons: [2]WeaponTyp
 }
 
 const header =
-    \\          each player  bullets           to each player, KB/s             server, Mbit/s     today's   of one core
-    \\players     shots/s  in flight  positions  bullets  health  in all        out       in  format, out  rules  network  arrived
+    \\          each player  bullets                   to each player, KB/s                    server, Mbit/s     today's   of one core
+    \\players     shots/s  in flight  positions  bullets  health  events    news  in all        out       in  format, out  rules  network  arrived
     \\
 ;
+
+fn percent(part: u64, all: u64) f64 {
+    return 100 * @as(f64, @floatFromInt(part)) / @as(f64, @floatFromInt(@max(1, all)));
+}
 
 fn mbit(bytes: f64) f64 {
     return bytes * 8 / 1e6;
@@ -602,31 +837,38 @@ fn mbit(bytes: f64) f64 {
 
 fn print(players: usize, r: *const Result) void {
     const each: f64 = @floatFromInt(players);
-    const out = r.perSecond(r.out_bytes);
-    std.debug.print("{d:>7} {d:>11.1} {d:>10.0} {d:>10.1} {d:>8.1} {d:>7.1} {d:>7.1} {d:>10.0} {d:>8.1} {d:>12.0} {d:>5.0}% {d:>7.0}% {d:>7.1}%\n", .{
+    const out = r.perSecond(r.out.bytes);
+    std.debug.print("{d:>7} {d:>11.1} {d:>10.0} {d:>10.1} {d:>8.1} {d:>7.1} {d:>7.1} {d:>7.1} {d:>7.1} {d:>10.0} {d:>8.1} {d:>12.0} {d:>5.0}% {d:>7.0}% {d:>7.1}%\n", .{
         players,
         r.perSecond(r.bullets) / each,
         r.perSecond(r.in_flight) / rate,
-        r.perSecond(r.bits - r.bullet_bits - r.beat_bits) / each / 8000,
+        r.perSecond(r.bits - r.bullet_bits - r.beat_bits - r.event_bits) / each / 8000,
         r.perSecond(r.bullet_bits) / each / 8000,
         r.perSecond(r.beat_bits) / each / 8000,
+        r.perSecond(r.event_bits) / each / 8000,
+        r.perSecond(r.news_bytes) / each / 1000,
         out / each / 1000,
         mbit(out),
         mbit(r.perSecond(r.in.bytes)),
         mbit(r.perSecond(r.today_bytes)),
         r.core(r.rules_ns),
         r.core(r.network_ns),
-        100 * @as(f64, @floatFromInt(r.arrived)) / @as(f64, @floatFromInt(@max(1, r.out_packets))),
+        percent(r.arrived, r.out.packets),
     });
+    std.debug.print("        each player loses {d:.0} health and dies {d:.2} times a second\n", .{ r.health_lost * rate / @as(f64, @floatFromInt(r.ticks)) / each, r.perSecond(r.deaths) / each });
     const v = &r.replay;
-    if (v.bullets > 0) std.debug.print("        client is right about {d:.1}% of bullets, of which {d:.0}% hit someone. After a second, health is off by {d:.1} on average and {d:.0} at worst (1 in 100), of {d:.0} lost\n", .{
-        100 * @as(f64, @floatFromInt(v.right)) / @as(f64, @floatFromInt(v.bullets)),
-        100 * @as(f64, @floatFromInt(v.hit)) / @as(f64, @floatFromInt(v.bullets)),
+    if (v.bullets > 0) std.debug.print("        client is right about {d:.1}% of bullets, of which {d:.0}% hit someone, and never hears of {d:.1}%. Corrections of health are {d:.1} on average and {d:.0} at worst (1 in 100)\n        client foresees {d:.0}% of {d} deaths, and is mistaken about {d} others\n", .{
+        percent(v.right, v.bullets),
+        percent(v.hit, v.bullets),
+        percent(v.unseen, v.bullets),
         v.mean_off,
         v.worst_off,
-        v.lost,
+        percent(v.expected, v.deaths),
+        v.deaths,
+        v.mistaken,
     });
-    if (r.shots_told < r.shots_due) std.debug.print("        {d:.0}% of shots left out\n", .{100 - 100 * @as(f64, @floatFromInt(r.shots_told)) / @as(f64, @floatFromInt(r.shots_due))});
+    if (r.news_dropped > 0) std.debug.print("        {d} pieces of news never arrived\n", .{r.news_dropped});
+    if (r.shots_told < r.shots_due) std.debug.print("        {d:.0}% of shots left out\n", .{percent(r.shots_due - r.shots_told, r.shots_due)});
 }
 
 pub fn main(init: std.process.Init) !u8 {
@@ -642,18 +884,19 @@ pub fn main(init: std.process.Init) !u8 {
         for (rated) |w| std.debug.print("{d:>5.1}  {t}\n", .{ w.bullets, w.weapon });
         return 0;
     }
-    const weapons = options.weapons orelse .{ rated[0].weapon, rated[1].weapon };
-    std.debug.print("everyone fires a {t} and a {t} in a room of {d}x{d} screens, updated {d} times a second\n\n{s}", .{
-        weapons[0], weapons[1], options.w, options.h, rate / options.interval, header,
+    const weapons: ?[2]WeaponType = if (options.mixed) null else options.weapons orelse .{ rated[0].weapon, rated[1].weapon };
+    if (weapons) |w| std.debug.print("everyone fires a {t} and a {t}", .{ w[0], w[1] }) else std.debug.print("everyone fires any two guns", .{});
+    std.debug.print(" in a room of {d}x{d} screens, updated {d} times a second\n\n{s}", .{
+        options.w, options.h, rate / options.interval, header,
     });
     var most: usize = 0;
     var last: f64 = 0;
     for (options.steps_buf[0..options.steps_len]) |players| {
-        const r = try play(init.io, gpa, &options, weapons, players);
+        const r = try play(init.io, gpa, &options, weapons, rated, players);
         print(players, &r);
         if (players > most) {
             most = players;
-            last = r.perSecond(r.out_bytes) * 8;
+            last = r.perSecond(r.out.bytes) * 8;
         }
     }
     std.debug.print("\ngoing by {d} players, and traffic growing with the square of the crowd, a link carries about:\n", .{most});
@@ -669,7 +912,8 @@ test {
 }
 
 test "options" {
-    const o = try Options.parse(&.{ "crowd", "--weapons", "smg,sidearm", "--hz", "30", "--room", "3x1", "--players", "5,9" });
+    const o = try Options.parse(&.{ "crowd", "--weapons", "smg,sidearm", "--hz", "30", "--room", "3x1", "--players", "5,9", "--loss", "2" });
+    try std.testing.expectEqual(0.02, o.loss);
     try std.testing.expectEqual([2]WeaponType{ .smg, .sidearm }, o.weapons.?);
     try std.testing.expectEqual(2, o.interval);
     try std.testing.expectEqual(3, o.w);

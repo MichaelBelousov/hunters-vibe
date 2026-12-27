@@ -477,7 +477,7 @@ test "items near a player come to them, but not back to whoever dropped them" {
     try testing.expectEqual(0, a.player(p).bag.total(.medkit, 0));
     const other = try a.join(110, &.{});
     a.hold(other, .{}, null, 60);
-    try testing.expectEqual(3, a.player(other).bag.total(.medkit, 0));
+    try testing.expectEqual(Bag.stack(.medkit, 0), a.player(other).bag.total(.medkit, 0));
 }
 
 test "crafting spends ingredients only when it works" {
@@ -491,11 +491,12 @@ test "crafting spends ingredients only when it works" {
     a.r.conjure(e, .ingredient, @backingInt(sim.defs.Ingredient.circuit));
     // Nothing to repair yet.
     try expect(!a.r.craft(e, 1));
-    try testing.expectEqual(10, bag.total(.ingredient, @backingInt(sim.defs.Ingredient.chitin)));
+    const full = Bag.stack(.ingredient, 0);
+    try testing.expectEqual(full, bag.total(.ingredient, @backingInt(sim.defs.Ingredient.chitin)));
     bag.hand(0).?.weapon.condition = 0.2;
     try expect(a.r.craft(e, 1));
     try testing.expectApproxEqAbs(0.8, bag.hand(0).?.weapon.condition, 1e-6);
-    try testing.expectEqual(9, bag.total(.ingredient, @backingInt(sim.defs.Ingredient.chitin)));
+    try testing.expectEqual(full - 1, bag.total(.ingredient, @backingInt(sim.defs.Ingredient.chitin)));
 }
 
 test "weapons that wear out break and leave the sidearm in hand" {
@@ -560,7 +561,7 @@ test "rearranging a bag at random never loses, duplicates or overlaps anything" 
                 else => bag.move(item.uid, .{ .zone = random.enumValue(Bag.Zone), .x = random.uintLessThan(u8, 10), .y = random.uintLessThan(u8, 10), .rot = random.int(u2) }),
             };
             var count: i32 = 0;
-            var used: [3]u64 = @splat(0);
+            var used: [3]u128 = @splat(0);
             for (bag.view()) |*i| {
                 count += i.count;
                 const zone = @backingInt(i.place.zone);
@@ -633,7 +634,7 @@ const Hash = struct {
 test "a riot plays out the same in every build" {
     var hash: Hash = .{};
     for (1..6) |seed| try riot(seed, 256, 600, &hash);
-    try testing.expectEqual(8242349321273249712, hash.value);
+    try testing.expectEqual(12536563667499869547, hash.value);
 }
 
 test "a room too small for all that goes on drops things instead of failing" {
@@ -703,13 +704,13 @@ test "using a weapon in the pack puts it in the loadout at hand" {
     try testing.expectEqual(6, bag.byUid(shotgun).?.place.x);
 }
 
-test "every gun has a small and a stronger large version, and only large ones wear out" {
+test "every gun has a small and a stronger large version, and all but the sidearm and the scanner wear out" {
     for (1..sim.defs.count(Weapon)) |i| {
         const k: Weapon = @fromBackingInt(@intCast(i));
         errdefer std.debug.print("{t}\n", .{k});
-        try testing.expectEqual(k.info().hands == 2, k.info().life > 0);
+        try testing.expectEqual(k != .sidearm and k != .scanner, k.info().life > 0);
         switch (k) {
-            .sidearm, .saber, .halberd, .nunchuks, .radar => continue,
+            .sidearm, .saber, .halberd, .nunchuks, .radar, .scanner => continue,
             else => {},
         }
         try testing.expectEqual(k, k.twin().twin());
@@ -1190,7 +1191,7 @@ test "neutral animals only fight back, and as a herd" {
 }
 
 test "hostile animals hunt on sight" {
-    for ([_]sim.defs.Species{ .skitter, .burrower, .rimewing, .stalker, .sentry }) |s| {
+    for ([_]sim.defs.Species{ .skitter, .burrower, .rimewing, .stalker, .sentry, .shardback }) |s| {
         errdefer std.debug.print("{t}\n", .{s});
         var a: Arena = try .init();
         defer a.deinit();
@@ -1434,6 +1435,54 @@ test "an unoxcyte climbs, and drops where there is nothing to hold" {
     try expect(a.get(u).?.pos.y < 12 * 8);
 }
 
+test "an unoxcyte lies on the floor, and only leaves it for a living wall" {
+    for ([_]bool{ false, true }) |living| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        a.r.living = living;
+        const p = try a.join(420, &.{});
+        a.get(p).?.invuln = 10000;
+        const u = a.beast(.unoxcyte, 100, true);
+        const c = &a.get(u).?.data.creature;
+        c.shift = 1000;
+        a.hold(p, .{}, null, 60);
+        for (0..60 * 4) |_| {
+            a.hold(p, .{}, null, 1);
+            const e = a.get(u).?;
+            try testing.expectApproxEqAbs(ground, e.pos.y + e.half.y, 1);
+            try expect(e.ground);
+        }
+        // Up in the air with no way there over the floor.
+        c.shift = 0;
+        c.away = .init(300, 60);
+        a.hold(p, .{}, null, 60 * 6);
+        const e = a.get(u).?;
+        try testing.expectEqual(living, e.pos.dist(.init(300, 60)) < 30);
+        try testing.expectEqual(!living, e.ground);
+        if (!living) continue;
+        try expect(c.shift > 20 and c.shift < 120);
+        c.shift = 0;
+        c.away = .init(300, ground - 20);
+        a.hold(p, .{}, null, 60 * 2);
+        try expect(a.get(u).?.ground);
+    }
+}
+
+test "an unoxcyte only grabs what it nearly touches" {
+    for ([_]f32{ 30, 6 }) |space| {
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(200, &.{});
+        a.hold(p, .{}, null, 100);
+        const u = a.beast(.unoxcyte, 0, true);
+        const e = a.get(u).?;
+        e.pos.x = a.get(p).?.pos.x - sim.player.half.x - e.half.x - space;
+        e.data.creature.home.x = e.pos.x;
+        a.hold(p, .{}, null, 2);
+        try testing.expectEqual(space < 10, a.get(u).?.data.creature.state == .windup);
+    }
+}
+
 /// Stands next to one until it has them.
 fn getCaught(a: *Arena, p: u32, u: u32) !void {
     for (0..60 * 8) |_| {
@@ -1562,4 +1611,182 @@ test "a radar does nothing but show, and cannot be upgraded" {
     try expect(bag.holds(.radar));
     a.r.selectLayout(a.get(p).?, 3);
     try expect(!bag.holds(.radar));
+}
+
+fn scans(a: *Arena) usize {
+    var n: usize = 0;
+    for (a.r.notices.slice()) |s| n += @intFromBool(s.kind == .scanned);
+    return n;
+}
+
+test "a scanner reads what it is held on, once, and harms nothing" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.scanner});
+    const beast = a.beast(.bulwark, 260, false);
+    a.r.notices.len = 0;
+    a.hold(p, .{ .fire_l = true }, beast, 70);
+    try testing.expectEqual(0, scans(&a));
+    a.hold(p, .{ .fire_l = true }, beast, 60);
+    try testing.expectEqual(1, scans(&a));
+    const n = for (a.r.notices.slice()) |n| {
+        if (n.kind == .scanned) break n;
+    } else unreachable;
+    try testing.expectEqual(@backingInt(sim.entity.Kind.creature), n.item_kind);
+    try testing.expectEqual(@backingInt(sim.defs.Species.bulwark), n.item);
+    try testing.expectEqual(a.get(beast).?.max_hp, a.get(beast).?.hp);
+    try testing.expectEqual(0, a.get(beast).?.data.creature.provoked);
+
+    // Letting go starts over, and looking away loses some of it.
+    a.r.notices.len = 0;
+    a.hold(p, .{ .fire_l = true }, beast, 1);
+    a.hold(p, .{}, beast, 2);
+    a.hold(p, .{ .fire_l = true }, beast, 60);
+    a.aimed(p, .{ .fire_l = true }, std.math.pi, 5);
+    a.hold(p, .{ .fire_l = true }, beast, 60);
+    try testing.expectEqual(0, scans(&a));
+    a.hold(p, .{ .fire_l = true }, beast, 30);
+    try testing.expectEqual(1, scans(&a));
+}
+
+test "a scanner picks a creature over the plant in front of it" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(200, &.{.scanner});
+    const beast = a.beast(.mosshorn, 280, false);
+    a.r.spawn(.{ .kind = .flora, .pos = .init(240, ground) });
+    a.r.flush();
+    a.r.notices.len = 0;
+    a.hold(p, .{ .fire_l = true }, beast, 140);
+    try testing.expectEqual(1, scans(&a));
+    for (a.r.notices.slice()) |n| if (n.kind == .scanned) try testing.expectEqual(@backingInt(sim.entity.Kind.creature), n.item_kind);
+}
+
+test "a scanner reads bombs and mines that were put down" {
+    for ([_]Weapon{ .bombs, .mines }, [_]sim.entity.ShotKind{ .bomb, .mine }) |weapon, kind| {
+        errdefer std.debug.print("with {t}\n", .{weapon});
+        var a: Arena = try .init();
+        defer a.deinit();
+        const p = try a.join(200, &.{ weapon, .scanner });
+        a.aimed(p, left, -0.3, 3);
+        a.aimed(p, .{}, -0.3, 80);
+        const placed = for (a.r.ents()) |*e| {
+            if (e.shotKind() == kind) break e.uid;
+        } else unreachable;
+        for ([_]f32{ 5, 13 }) |x| a.r.spawn(.{ .kind = .weapon, .sub = @backingInt(Weapon.scanner), .pos = .init(a.get(p).?.pos.x + x, ground) });
+        a.r.flush();
+        a.r.notices.len = 0;
+        a.hold(p, right, placed, 140);
+        try testing.expectEqual(1, scans(&a));
+        const n = for (a.r.notices.slice()) |n| {
+            if (n.kind == .scanned) break n;
+        } else unreachable;
+        try testing.expectEqual(@backingInt(sim.entity.Kind.shot), n.item_kind);
+        try testing.expectEqual(@backingInt(kind), n.item);
+        try expect(a.get(placed) != null);
+    }
+}
+
+test "a scanner does not see through walls or read bare ground" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.fill(29, 1, 30, floor - 1, .rock, false);
+    const p = try a.join(200, &.{.scanner});
+    const beast = a.beast(.bulwark, 270, false);
+    a.r.notices.len = 0;
+    a.hold(p, .{ .fire_l = true }, beast, 150);
+    a.aimed(p, .{ .fire_l = true }, std.math.pi / 2.0, 150);
+    try testing.expectEqual(0, scans(&a));
+}
+
+test "a shardback throws its crystals and is soft until they grow back" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    const p = try a.join(100, &.{.sidearm});
+    const b = a.beast(.shardback, 200, true);
+    a.get(p).?.invuln = 1000;
+    var thrown: usize = 0;
+    const armored = a.r.hurt(a.get(b).?, 10, .kinetic, .none, .zero);
+    const state = &a.get(b).?.data.creature.state;
+    for (0..600) |_| {
+        a.hold(p, .{}, null, 1);
+        thrown = 0;
+        for (a.r.ents()) |*e| thrown += @intFromBool(e.shotKind() == .shard);
+        if (thrown > 0) break;
+    }
+    try testing.expectEqual(6, thrown);
+    try testing.expectEqual(.recover, state.*);
+    try expect(a.r.hurt(a.get(b).?, 10, .kinetic, .none, .zero) > armored * 1.5);
+    a.hold(p, .{}, null, 60 * 5);
+    try expect(a.get(b).?.data.creature.state != .recover);
+}
+
+test "a shardback crawls up walls" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    a.fill(30, floor - 6, 62, floor - 1, .rock, false);
+    const b = a.beast(.shardback, 190, true);
+    var top: f32 = ground;
+    for (0..60 * 40) |_| {
+        a.wait(1);
+        top = @min(top, a.get(b).?.pos.y);
+    }
+    try expect(top < ground - 6 * 8);
+}
+
+/// One volley from a gun in each hand, by someone standing still.
+const Volley = struct {
+    len: usize,
+    y: [16]f32 = @splat(0),
+    told: [2]f32,
+
+    fn fire(weapon: Weapon, spray_seed: u32, room_seed: u64, number: u32) !Volley {
+        var a: Arena = .{ .r = try .init(testing.allocator, .{ .w = w, .h = h, .cells = &Arena.hall(), .seed = room_seed, .spray_seed = spray_seed }) };
+        defer a.deinit();
+        const p = try a.join(200, &.{ weapon, weapon });
+        a.r.volley = number;
+        _ = a.r.stepPlayer(a.get(p).?, .{ .seq = 1, .buttons = .{ .fire_l = true, .fire_r = true } });
+        const shots = a.r.freshEnts();
+        const fired = a.r.fired.slice();
+        try testing.expectEqual(2, fired.len);
+        var v: Volley = .{ .len = shots.len, .told = .{ fired[0].angle, fired[1].angle } };
+        for (shots, 0..) |*s, i| v.y[i] = s.vel.y;
+        for (fired, 0..) |f, i| {
+            const first = &shots[i * shots.len / 2];
+            try testing.expectEqual(weapon, f.weapon);
+            try testing.expectEqual(first.uid, f.uid);
+            if (weapon == .smg) try testing.expectApproxEqAbs(0, Vec2.polar(f.angle).sub(first.vel.normalized()).len(), 1e-4);
+        }
+        return v;
+    }
+};
+
+test "players can tell the pattern of a spray from the seed they know" {
+    for ([_]Weapon{ .sawn_off, .torch }) |k| {
+        const shots = try Volley.fire(k, 7, 1, 40);
+        try expect(shots.len >= 2 and shots.y[0] != shots.y[shots.len / 2]);
+        try testing.expectEqual([2]f32{ 0, 0 }, shots.told);
+        try testing.expectEqual(shots, try Volley.fire(k, 7, 2, 40));
+        try expect(shots.y[0] != (try Volley.fire(k, 8, 1, 40)).y[0]);
+        try expect(shots.y[0] != (try Volley.fire(k, 7, 1, 41)).y[0]);
+    }
+}
+
+test "players cannot tell where a single bullet goes until they are told" {
+    const shots = try Volley.fire(.smg, 7, 1, 40);
+    try testing.expectEqual(2, shots.len);
+    try testing.expectEqual(shots, try Volley.fire(.smg, 8, 1, 41));
+    var other: usize = 0;
+    for (2..10) |seed| other += @intFromBool(!std.meta.eql(shots.told, (try Volley.fire(.smg, 7, seed, 40)).told));
+    try expect(other > 5);
+}
+
+test "explosions push effects aside that players can work out themselves" {
+    var a: Arena = try .init();
+    defer a.deinit();
+    for (0..Room.max_fx) |_| a.r.emit(.spark, .zero, .zero, 0);
+    a.r.emit(.explosion, .init(50, 50), .zero, 0);
+    a.r.emit(.spark, .zero, .zero, 0);
+    try testing.expectEqual(Room.max_fx, a.r.fx.len);
+    try testing.expectEqual(.explosion, a.r.fx.slice()[0].kind);
 }

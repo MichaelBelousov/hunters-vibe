@@ -20,6 +20,10 @@ const breath_refill: f32 = 1.2;
 const wall_height = 7;
 const max_bounces = 10;
 const max_mines = 5;
+const scan_reach = 130;
+const scan_seconds: f32 = 2;
+/// How much faster a scan fades than it fills while the aim is off the target.
+const scan_fade = 4;
 
 pub fn announce(r: *Room, c: entity.Combo, at: Vec2) void {
     r.emit(.combo, at.sub(.init(0, 14)), .zero, @backingInt(c));
@@ -99,6 +103,65 @@ pub fn useFreeze(g: *combat.Grip, from: Vec2, aim: Vec2) void {
     e.burn = 0;
     _ = r.hurt(e, combat.power(g.p, &g.w) * dt, .cold, g.e.ref(), .zero);
     chill(r, e, @as(f32, if (big) 1.1 else 0.75) * dt);
+}
+
+/// Whether a player could point a scanner at it: everything they can see that is not part of the terrain.
+fn scannable(e: *const Ent, p: *const entity.Player) bool {
+    if (e.dead) return false;
+    return switch (e.data) {
+        .shot => e.shotKind() == .bomb or e.shotKind() == .mine,
+        .creature => |c| !(e.is(.burrower) and c.hidden),
+        .pickup => |item| p.bag.wants(e.pickupKind().?, item.item),
+        else => true,
+    };
+}
+
+/// Reads whatever it is held on for long enough, and tells its owner once.
+pub fn useScanner(g: *combat.Grip, muzzle: Vec2, aim: Vec2) void {
+    const r = g.r;
+    // Things at the player's feet are closer than the muzzle.
+    const from = g.e.pos;
+    const w = &g.w;
+    const reach = combat.traceTiles(r, from, aim, scan_reach).dist + 2;
+    var end = from.add(aim.scale(reach));
+    var best = std.math.inf(f32);
+    var found: ?*const Ent = null;
+    var around: ?*const Ent = null;
+    for (r.ents()) |*e| {
+        if (e.uid == g.e.uid or !scannable(e, g.p)) continue;
+        const d = combat.rayBox(from, aim, e.pos, e.half.add(.splat(3))) orelse continue;
+        if (d > reach) continue;
+        const to = e.pos.sub(from);
+        // What lies underfoot only counts while the aim is on nothing else.
+        if (e.kind != .creature and (d == 0 or to.dot(to) < 12 * 12)) {
+            if (around == null or e.half.x * e.half.y < around.?.half.x * around.?.half.y) around = e;
+            continue;
+        }
+        // Creatures come before what they hide behind, then whatever the aim goes through the middle of. Stays on its target.
+        var miss = @abs(to.x * aim.y - to.y * aim.x) / @max(1, to.len()) * 30 + d * 0.04;
+        if (e.kind == .creature) miss -= 20;
+        if (w.focus_id == e.id) miss -= if (e.kind == .creature) 10 else 3;
+        if (miss >= best) continue;
+        best = miss;
+        found = e;
+    }
+    const e = found orelse around orelse {
+        if (w.focus < 1) w.focus = @max(0, w.focus - scan_fade * dt / scan_seconds);
+        return r.emit(.scan, muzzle, end, 0);
+    };
+    end = e.pos;
+    const was = if (w.focus_id == e.id) w.focus else 0;
+    w.focus = @min(1, was + dt / scan_seconds);
+    w.focus_id = e.id;
+    r.emit(.scan, muzzle, end, math.int(1 + w.focus * 254));
+    if (was >= 1 or w.focus < 1) return;
+    r.notices.add(.{
+        .player = g.e.uid & ~@as(u32, Room.player_bit),
+        .kind = .scanned,
+        .item_kind = @backingInt(e.kind),
+        .item = e.sub,
+        .level = if (e.data == .pickup) e.data.pickup.item else 0,
+    });
 }
 
 /// Returns false while the weapon is too hot to fire.

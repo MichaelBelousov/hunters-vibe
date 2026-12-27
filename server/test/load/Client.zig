@@ -75,6 +75,7 @@ pub fn greet(c: *Client, stats: *Stats) void {
     w.int(u16, protocol.version);
     w.int(u64, c.nonce);
     w.int(u64, c.cookie);
+    for (0..protocol.token_size) |_| w.int(u8, 0);
     w.text("LOAD");
     c.send(&buf, stats);
 }

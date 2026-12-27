@@ -29,7 +29,7 @@ public sealed class LightMap
     static float Beat(float phase)
     {
         float t = phase - MathF.Floor(phase);
-        return MathF.Exp(-MathF.Pow((t - 0.12f) / 0.05f, 2)) + 0.6f * MathF.Exp(-MathF.Pow((t - 0.3f) / 0.06f, 2));
+        return MathF.Exp(-MathF.Pow((t - 0.22f) / 0.09f, 2)) + 0.6f * MathF.Exp(-MathF.Pow((t - 0.52f) / 0.11f, 2));
     }
 
     public void Begin()
@@ -43,7 +43,7 @@ public sealed class LightMap
             if (c.Mat == Mat.Crystal) v = v.Max(new Vector3(0.42f, 0.2f, 0.5f));
             if (c.Mat == Mat.Energy) v = new Vector3(0.45f, 1.1f, 1.25f);
             if (Pulse >= 0 && c.Mat == Mat.Flesh)
-                v += new Vector3(0.42f, 0.13f, 0.17f) * Beat(Pulse * 0.55f - (i % _g.W + i / _g.W * 1.4f) * 0.012f);
+                v += new Vector3(0.15f, 0.045f, 0.06f) * Beat(Pulse * 0.16f - (i % _g.W + i / _g.W * 1.4f) * 0.012f);
             _l[i] = v;
         }
     }

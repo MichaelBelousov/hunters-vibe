@@ -55,8 +55,8 @@ public partial class Sounds : Node2D
     readonly Dictionary<ushort, Body> _bodies = new();
     readonly HandView[] _hands = new HandView[2];
     ClientRoom? _room;
-    float _time, _entered, _hp = 100, _lost, _drawn;
-    int _layout, _next;
+    float _ping, _hum, _tick, _time, _entered, _hp = 100, _lost, _drawn;
+    int _layout, _next, _hunters;
     uint _pass;
     bool _dead, _won;
 
@@ -167,6 +167,7 @@ public partial class Sounds : Node2D
         foreach (Fx f in _c.Fx) Hear(f);
         Watch(room, dt);
         Feel();
+        Hunt(room);
     }
 
     static Vector2 G(System.Numerics.Vector2 v) => new(v.X, v.Y);
@@ -197,6 +198,10 @@ public partial class Sounds : Node2D
             case FxKind.Heal: At("heal", a); break;
             case FxKind.Combo: At("combo", a); break;
             case FxKind.Thrust: At("launch", a, 1.4f, 2); break;
+            case FxKind.Scan when f.P is > 0 and < 255 && _time > _tick:
+                _tick = _time + 0.16f;
+                At("click", a, 1.2f + f.P / 255f, -6);
+                break;
         }
     }
 
@@ -210,7 +215,7 @@ public partial class Sounds : Node2D
     static string Voice(Species s) => s switch
     {
         Species.Sentry => "machine",
-        Species.Bulwark or Species.Emberback or Species.Mosshorn or Species.Stalker or Species.Unoxcyte => "large",
+        Species.Bulwark or Species.Emberback or Species.Mosshorn or Species.Stalker or Species.Unoxcyte or Species.Shardback => "large",
         Species.VoltJelly or Species.Rimewing or Species.Eel => "flyer",
         _ => "small",
     };
@@ -245,13 +250,24 @@ public partial class Sounds : Node2D
         {
             bool known = _bodies.TryGetValue(g.Id, out Body? b);
             Vector2 pos = g.Id == room.SelfId ? G(_c.Move.Pos) : G(g.Pos);
-            if (b == null) _bodies[g.Id] = b = new Body { Pos = pos, Anim = g.Anim };
+            if (b == null) _bodies[g.Id] = b = new Body { Pos = pos, Anim = g.Kind == EntKind.Portal ? g.Sub : g.Anim };
             b.Pass = _pass;
             if (g.Kind == EntKind.Player) Move(g, b, pos, dt, g.Id == room.SelfId);
             else if (g.Kind == EntKind.Shot)
             {
                 if ((ShotKind)g.Sub == ShotKind.Flame && g.Age < 0.15f) Sustain("fire_loop", pos);
                 else if (!known && settled) Launched((ShotKind)g.Sub, pos);
+            }
+            else if (g.Kind == EntKind.Portal)
+            {
+                var state = (PortalState)g.Sub;
+                if (known && b.Anim != g.Sub && state is PortalState.Searching or PortalState.Open) At(state == PortalState.Open ? "teleport" : "power", pos, 0.7f);
+                b.Pos = pos;
+                b.Anim = g.Sub;
+                if (state != PortalState.Searching || _time < _hum) continue;
+                _hum = _time + 0.9f;
+                At("pulse", pos, 0.6f, -4);
+                continue;
             }
             else if (g.Kind == EntKind.Lock && !known) At("stomp", pos, 0.7f, 5);
             else if (g.Kind == EntKind.Creature && known && g.Anim != b.Anim && (AiState)g.Anim == AiState.Windup) At("alert_" + Voice((Species)g.Sub), pos);
@@ -271,6 +287,18 @@ public partial class Sounds : Node2D
         foreach (ushort id in _bodies.Where(k => k.Value.Pass != _pass).Select(k => k.Key).ToArray()) _bodies.Remove(id);
     }
 
+    /// An alarm when a hunter comes, and a tracker that ticks faster the closer the prey is.
+    void Hunt(ClientRoom room)
+    {
+        if (_c.Hunters > _hunters) Own("alert_machine");
+        _hunters = _c.Hunters;
+        if (_c.Prey is not { } prey || _time < _ping || _c.Maps.GetValueOrDefault(room.World)?.GetValueOrDefault(room.Id) is not { } here) return;
+        var self = _c.Move.Pos;
+        float far = new Vector2((prey.X - here.X) * 512 - self.X, (prey.Y - here.Y) * 288 - self.Y).Length();
+        _ping = _time + Math.Clamp(far / 900, 0.25f, 2);
+        At("click", G(self), 0.7f, -4);
+    }
+
     /// Only for what leaves without a muzzle flash.
     void Launched(ShotKind kind, Vector2 at)
     {
@@ -281,6 +309,7 @@ public partial class Sounds : Node2D
             case ShotKind.WallSeed: At("wall", at); break;
             case ShotKind.Mine: At("mine", at); break;
             case ShotKind.Bomb: At("throw", at); break;
+            case ShotKind.Shard: At("orb", at, 1.3f); break;
             case ShotKind.IceShard: At("orb", at, 1.6f); break;
             case ShotKind.Orb: At("orb", at); break;
             case ShotKind.Ember: At("launch", at, 1.3f, -4); break;
@@ -326,6 +355,7 @@ public partial class Sounds : Node2D
                 case NoticeKind.BossOpen: Own("pulse"); break;
                 case NoticeKind.LockedIn: Own("boss"); break;
                 case NoticeKind.Unlocked: Own("power"); break;
+                case NoticeKind.Scanned: Own("loaded"); break;
             }
         _c.Noticed.Clear();
 

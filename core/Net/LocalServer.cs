@@ -12,6 +12,10 @@ public sealed record ServerConfig
     public int MaxPlayers { get; init; } = 16;
     public float RespawnSeconds { get; init; } = 3;
     public float RoundResetSeconds { get; init; } = 25;
+    /// How long nobody new gets into the world of someone who just started.
+    public float GraceSeconds { get; init; } = 60;
+    /// Where to keep everyone's lifetime kills and deaths, if at all.
+    public string? Scores { get; init; }
     /// Lets every client conjure items. Only for debugging and tests.
     public bool Cheats { get; init; }
 }
@@ -37,12 +41,12 @@ public sealed unsafe partial class LocalServer : IDisposable
     struct Config
     {
         public ulong Seed;
-        public uint Capacity, RespawnTicks, ResetTicks;
+        public uint Capacity, RespawnTicks, ResetTicks, GraceTicks;
         public bool Cheats;
     }
 
     [DllImport(SimLib.Lib)] static extern ulong bh_server_layout();
-    [DllImport(SimLib.Lib)] static extern nint bh_server_create(Config* cfg, byte* entropy);
+    [DllImport(SimLib.Lib)] static extern nint bh_server_create(Config* cfg, byte* entropy, byte* scores);
     [DllImport(SimLib.Lib)] static extern void bh_server_destroy(nint server);
     [DllImport(SimLib.Lib)] static extern void bh_server_receive(nint server, Peer* from, byte* data, uint length);
     [DllImport(SimLib.Lib)] static extern void bh_server_tick(nint server);
@@ -61,9 +65,10 @@ public sealed unsafe partial class LocalServer : IDisposable
         var c = new Config
         {
             Seed = cfg.Seed, Capacity = (uint)cfg.MaxPlayers, Cheats = cfg.Cheats,
-            RespawnTicks = (uint)(cfg.RespawnSeconds * 60), ResetTicks = (uint)(cfg.RoundResetSeconds * 60),
+            RespawnTicks = (uint)(cfg.RespawnSeconds * 60), ResetTicks = (uint)(cfg.RoundResetSeconds * 60), GraceTicks = (uint)(cfg.GraceSeconds * 60),
         };
-        fixed (byte* entropy = RandomNumberGenerator.GetBytes(32)) _server = bh_server_create(&c, entropy);
+        byte[]? scores = cfg.Scores == null ? null : Encoding.UTF8.GetBytes(cfg.Scores + '\0');
+        fixed (byte* entropy = RandomNumberGenerator.GetBytes(32), path = scores) _server = bh_server_create(&c, entropy, path);
         if (_server == 0) throw new OutOfMemoryException();
     }
 

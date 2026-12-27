@@ -17,6 +17,8 @@ pub const max_charged = 700;
 const max_queue = max_charged * 4 + 1;
 
 steps: u32 = 0,
+/// Lava moves once in this many steps.
+lava_every: u32 = 4,
 pool: Pool = .{},
 /// Where water boiled, lava set or ice melted since the owner last cleared it.
 steam: [max_steam][2]i16 = undefined,
@@ -40,7 +42,7 @@ pub fn step(s: *CellSim, f: *Field, rng: *Rng) u32 {
             const x = if (left_first) k else f.w - 1 - k;
             const c = f.cells[f.index(x, y)];
             if (c.fire > 0) s.burn(f, rng, x, y, c);
-            if (c.fluid == .none or (c.fluid == .lava and s.steps & 3 != 0)) continue;
+            if (c.fluid == .none or (c.fluid == .lava and s.steps % s.lava_every != 0)) continue;
             moves += if (s.react(f, x, y, c)) 1 else s.flow(f, x, y, left_first);
         }
     }

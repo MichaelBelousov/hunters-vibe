@@ -15,7 +15,8 @@ public partial class Hud : Control
     readonly List<(string Text, float Age)> _toasts = new();
     const float GainTime = 1.6f;
     readonly List<(PickupKind Kind, int Sub, int Count, float Age)> _gains = new();
-    float _time;
+    float _time, _alarm;
+    int _hunters;
     public bool BigMap { get; set; }
 
     public Hud(GameClient c, WorldView view)
@@ -80,7 +81,7 @@ public partial class Hud : Control
             this.Text(new Vector2(240, 130), _c.Link == LinkState.Connecting ? "CONNECTING..." : _c.LinkError, Ui.Ink, HorizontalAlignment.Center);
             return;
         }
-        Meter(new Vector2(8, 8), new Vector2(90, 6), _c.Hp / _c.MaxHp, _c.Hp < _c.MaxHp * 0.3f ? new Color(1, 0.3f, 0.25f) : new Color(0.35f, 0.85f, 0.5f));
+        Meter(new Vector2(8, 8), new Vector2(90, 6), _c.ShownHp, _c.Hp < _c.MaxHp * 0.3f ? new Color(1, 0.3f, 0.25f) : new Color(0.35f, 0.85f, 0.5f));
         this.Text(new Vector2(103, 15), $"{MathF.Ceiling(_c.Hp)}", Ui.Ink);
         if (_c.Breath < 0.999f && _c.Alive)
         {
@@ -119,15 +120,17 @@ public partial class Hud : Control
 
         if (!BigMap) DrawMap(new Rect2(392, 8, 80, 50), false);
         RosterEntry host = _c.Roster.FirstOrDefault(r => r.Home == _c.Room.World);
-        if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 70), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
+        Hunters(new Vector2(472, 69));
+        if (host.Name != null && host.Id != _c.Session) this.Text(new Vector2(472, 81), $"{host.Name}'S WORLD", Ui.Bad, HorizontalAlignment.Right);
+        if (!BigMap && _c.Alive && _c.Prey is { } prey) Tracker(new Vector2(451, 107), prey.X, prey.Y);
 
         for (int i = 0; i < _toasts.Count; i++)
         {
             var (t, age) = _toasts[i];
-            this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core ? 36 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
+            this.Text(new Vector2(240, (_c.Room.Kind == RoomKind.Core || Blob != null ? 36 : 24) + i * 11), t, new Color(Ui.Gold, Math.Clamp(5 - age, 0, 1)), HorizontalAlignment.Center);
         }
         if (_c.Alive) DrawGains();
-        Prompt();
+        if (!ScanBar()) Prompt();
         BossBar();
         if (_c.KilledBy is { } by)
         {
@@ -147,6 +150,38 @@ public partial class Hud : Control
             this.Text(new Vector2(240, 18), "SURVEY MAP", Ui.Gold, HorizontalAlignment.Center);
         }
         DrawCross();
+    }
+
+    /// Flashes when somebody comes, and stays red while they are here.
+    void Hunters(Vector2 at)
+    {
+        int n = _c.Hunters;
+        if (n > _hunters) _alarm = _time + 4;
+        _hunters = n;
+        bool lit = _time < _alarm && _time % 0.4f < 0.2f;
+        this.Text(at, $"HUNTERS {n}", lit ? Colors.White : n > 0 ? Ui.Bad : Ui.Dim, HorizontalAlignment.Right);
+    }
+
+    /// A dial with the prey on it, at the rim if they are more than a few rooms away.
+    void Tracker(Vector2 c, float x, float y)
+    {
+        const float radius = 19, reach = 1400;
+        RoomView? here = _c.Maps.GetValueOrDefault(_c.Room!.World)?.GetValueOrDefault(_c.Room.Id);
+        if (here == null) return;
+        var self = _c.Move.Pos;
+        Vector2 to = new((x - here.X) * 512 - self.X, (y - here.Y) * 288 - self.Y);
+        float near = 1 - Math.Clamp(to.Length() / reach, 0, 1), beat = _time * (1 + near * 3) % 1;
+        Color red = new(1, 0.24f, 0.22f), line = new(0.85f, 0.3f, 0.28f, 0.45f);
+        DrawCircle(c, radius + 1, new Color(0.08f, 0.02f, 0.04f, 0.88f));
+        DrawArc(c, radius, 0, MathF.Tau, 40, new Color(red, 0.55f + 0.45f * (1 - beat)), 1);
+        DrawArc(c, radius * 0.5f, 0, MathF.Tau, 24, line, 1);
+        DrawLine(c - new Vector2(radius, 0), c + new Vector2(radius, 0), line);
+        DrawLine(c - new Vector2(0, radius), c + new Vector2(0, radius), line);
+        for (int i = 0; i < 6; i++) DrawLine(c, c + Vector2.FromAngle(_time * 3 - i * 0.09f) * (radius - 1), new Color(red, 0.4f - i * 0.065f));
+        Vector2 way = to.Normalized(), blip = (c + way * (radius - 3) * MathF.Sqrt(1 - near)).Round();
+        DrawArc(blip, 1 + beat * 6, 0, MathF.Tau, 12, new Color(red, 1 - beat));
+        DrawRect(new Rect2(blip - Vector2.One, new Vector2(3, 3)), Colors.White);
+        if (near <= 0) DrawColoredPolygon(new[] { c + way * (radius + 6), c + way * (radius + 1) + way.Orthogonal() * 4, c + way * (radius + 1) - way.Orthogonal() * 4 }, red);
     }
 
     void DrawCross()
@@ -207,16 +242,14 @@ public partial class Hud : Control
             {
                 EntKind.Portal => (PortalState)best.Sub switch
                 {
-                    PortalState.Open => $"{use} ENTER PORTAL",
-                    PortalState.Searching => "PORTAL SEARCHING FOR ANOTHER WORLD",
-                    _ => "PORTAL HAS NO POWER",
+                    PortalState.Open or PortalState.Used => $"{use} ENTER PORTAL",
+                    PortalState.Searching => "SEARCHING",
+                    _ => $"{use} ACTIVATE PORTAL",
                 },
                 EntKind.Generator => best.Sub == 0 ? $"{use} START GENERATOR" : "GENERATOR RUNNING",
                 EntKind.Terminal => $"{use} READ SURVEY",
                 _ => (PickupKind)best.Sub == PickupKind.Weapon ? $"{use} {WeaponInfo.Of((WeaponType)best.A).Name}" : $"{use} {ItemInfo.Name((PickupKind)best.Sub, best.A)}",
             };
-            if (best.Kind == EntKind.Portal && (PortalState)best.Sub == PortalState.Off) sub = "FIND THE GENERATOR ROOM";
-            if (best.Kind == EntKind.Generator && best.Sub == 0) sub = "OPENS THE CORE DOOR AND YOUR PORTALS";
             if (best.Kind == EntKind.Pickup && (PickupKind)best.Sub == PickupKind.Weapon)
             {
                 WeaponInfo w = WeaponInfo.Of((WeaponType)best.A);
@@ -242,20 +275,46 @@ public partial class Hud : Control
         if (sub != null) this.Text(new Vector2(240, 228), sub, Ui.Dim, HorizontalAlignment.Center);
     }
 
+    /// Fills while the scanner is held on something, then flashes and fades.
+    bool ScanBar()
+    {
+        if (_view.Scan is not { } s || !_c.Alive) return false;
+        bool done = s.Progress >= 1;
+        float shown = Math.Clamp(done ? (1.1f - s.Age) * 3 : (0.35f - s.Age) * 6, 0, 1);
+        if (shown <= 0) return false;
+        Color c = done && s.Age < 0.5f && (int)(s.Age * 12) % 2 == 0 ? Colors.White : new Color(0.45f, 1, 0.9f);
+        var box = new Rect2(130, 209, 220, 28);
+        var bar = new Rect2(136, 225, 208, 7);
+        DrawRect(box, new Color(0.02f, 0.05f, 0.07f, 0.85f * shown));
+        DrawRect(box, new Color(c, 0.7f * shown), false);
+        this.Text(new Vector2(240, 221), s.Name, new Color(c, shown), HorizontalAlignment.Center);
+        DrawRect(bar, new Color(0.1f, 0.2f, 0.22f, shown));
+        float fill = MathF.Round(bar.Size.X * s.Progress);
+        DrawRect(new Rect2(bar.Position, fill, bar.Size.Y), new Color(c, 0.85f * shown));
+        if (!done) DrawRect(new Rect2(bar.Position + new Vector2(MathF.Max(0, fill - 2), -1), 2, bar.Size.Y + 2), new Color(1, 1, 1, shown));
+        return true;
+    }
+
+    Ghost? Blob => _c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte);
+
     void BossBar()
     {
-        if (_c.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Unoxcyte) is { } blob)
-            Meter(new Vector2(150, 8), new Vector2(180, 4), blob.Hp, new Color(0.85f, 0.3f, 0.34f));
+        if (Blob is { } blob)
+        {
+            this.Text(new Vector2(240, 12), "UNOXCYTE", Ui.Bad, HorizontalAlignment.Center);
+            Meter(new Vector2(150, 16), new Vector2(180, 4), blob.ShownHp, new Color(0.85f, 0.3f, 0.34f));
+        }
         Ghost? b = _c.Room.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Boss);
         if (b == null) return;
         bool asleep = b.Anim == (int)BossMove.Dormant;
         this.Text(new Vector2(240, 12), asleep ? "THE LEDGER (DORMANT)" : "THE LEDGER", Ui.Bad, HorizontalAlignment.Center);
-        Meter(new Vector2(150, 16), new Vector2(180, 4), b.Hp, (b.B & 1) != 0 ? new Color(1, 0.35f, 0.25f) : new Color(0.4f, 0.42f, 0.5f));
+        Meter(new Vector2(150, 16), new Vector2(180, 4), b.ShownHp, (b.B & 1) != 0 ? new Color(1, 0.35f, 0.25f) : new Color(0.4f, 0.42f, 0.5f));
     }
 
     static Color RoomColor(RoomView r) => r.Kind switch
     {
         RoomKind.Portal => new Color(0.5f, 0.32f, 0.8f),
+        RoomKind.Gate => new Color(0.36f, 0.42f, 0.56f),
         RoomKind.Security => new Color(0.6f, 0.3f, 0.4f),
         RoomKind.Generator => new Color(0.25f, 0.55f, 0.6f),
         RoomKind.Vault => new Color(0.75f, 0.6f, 0.2f),

@@ -61,13 +61,14 @@ public partial class WorldView : Node2D
     readonly List<(int X, int Y, int Length)> _roots = new();
     readonly Blob _blob = new();
     ImageTexture? _blobBody, _blobLips;
-    float _mouth;
+    float _mouth, _lie;
     Canvas _back = null!, _terrain = null!, _ents = null!, _glow = null!;
     Sprite2D _fluid = null!, _dark = null!;
     float _time, _shake, _fade;
     /// The camera, the whole pixel it is drawn from, and how far that is from the player's.
     Vector2 _cam, _origin, _lead;
     readonly Dictionary<ushort, float> _strides = new();
+    readonly Dictionary<ushort, Crawler> _crawlers = new();
     bool _snapCam = true;
 
     public WorldView(GameClient c) => _c = c;
@@ -75,6 +76,8 @@ public partial class WorldView : Node2D
     /// Where on the screen the player was last drawn.
     public Vector2 SelfPixel { get; private set; }
     public Vector2 CameraOrigin => _origin;
+    /// What this player's own scanner is on, how far it is, and for how long that has not changed.
+    public (string Name, float Progress, float Age)? Scan { get; private set; }
     /// Holds the camera still. Entering a new room still moves it there.
     public bool Frozen { get; set; }
 
@@ -157,6 +160,7 @@ public partial class WorldView : Node2D
         _parts.Clear();
         _live.Clear();
         _strides.Clear();
+        _crawlers.Clear();
         _snapCam = true;
         _fade = 1;
     }
@@ -210,6 +214,7 @@ public partial class WorldView : Node2D
         if (_c.Room == null) return;
         if (_c.Room != _room) Load(_c.Room);
         _time += dt;
+        if (Scan is { } s) Scan = s with { Age = s.Age + dt };
         _fade = MathF.Max(0, _fade - dt * 4);
         ApplyTiles();
         TakeFx();
@@ -227,7 +232,12 @@ public partial class WorldView : Node2D
         AmbientParticles();
         foreach (Ghost g in _room!.Ghosts.Values)
             if (g.Kind == EntKind.Creature)
+            {
                 _strides[g.Id] = _strides.GetValueOrDefault(g.Id) + dt * (SpeciesInfo.Of((Species)g.Sub).Flies ? 1.3f : MathF.Min(1.6f, 0.35f + g.Vel.Length() * 0.5f));
+                if ((Species)g.Sub != Species.Shardback) continue;
+                if (!_crawlers.TryGetValue(g.Id, out Crawler? c)) _crawlers[g.Id] = c = new Crawler();
+                c.Advance(_room.Grid, g, G(g.Pos), _strides[g.Id], g.Has(EntFlags.Elite) ? 1.35f : 1, dt);
+            }
         MoveCamera(dt);
         SelfPixel = SelfPos.Round() - _origin;
         Illuminate();
@@ -279,8 +289,12 @@ public partial class WorldView : Node2D
                 case EntKind.Player: _light.Add(g.Id == _room.SelfId ? SelfPos : p, new Color(1, 0.95f, 0.85f), 1.35f); break;
                 case EntKind.Lamp: _light.Add(p, _room.Theme == Theme.UnoxVein ? new Color(1, 0.62f, 0.42f) : new Color(1, 0.93f, 0.72f), 1.5f); break;
                 case EntKind.Portal when g.Sub != (int)PortalState.Off:
-                    float glow = g.Sub == (int)PortalState.Open ? 1.4f + 0.15f * MathF.Sin(_time * 3) : Flicker() ? 0.8f : 0.45f;
-                    for (int i = 0; i < 8; i++) _light.Add(p + Vector2.FromAngle(i * MathF.Tau / 8) * new Vector2(44, 63), new Color(0.75f, 0.5f, 1), glow);
+                    float glow = (PortalState)g.Sub switch
+                    {
+                        PortalState.Open => 1.1f + 0.12f * MathF.Sin(_time * 3), PortalState.Used => 1.15f + 0.3f * MathF.Sin(_time * 1.7f) * MathF.Sin(_time * 4.1f),
+                        PortalState.Spent => 0.4f + 0.1f * MathF.Sin(_time * 2.3f), _ => Flicker() ? 0.8f : 0.3f,
+                    };
+                    for (int i = 0; i < 6; i++) _light.Add(p + Vector2.FromAngle(i * MathF.Tau / 6) * new Vector2(25, 36), Hue((PortalState)g.Sub), glow);
                     break;
                 case EntKind.Generator: _light.Add(p, g.Sub == 0 ? new Color(1, 0.3f, 0.25f) : new Color(0.75f, 0.5f, 1), g.Sub == 0 ? 0.4f : 1.2f); break;
                 case EntKind.Terminal: _light.Add(p, new Color(0.4f, 1, 0.6f), 0.7f); break;
@@ -290,6 +304,7 @@ public partial class WorldView : Node2D
                 case EntKind.Creature when (Species)g.Sub is Species.VoltJelly or Species.Emberback:
                     _light.Add(p, (Species)g.Sub == Species.VoltJelly ? new Color(0.5f, 0.8f, 1) : new Color(1, 0.55f, 0.2f), 0.7f);
                     break;
+                case EntKind.Creature when (Species)g.Sub == Species.Shardback: _light.Add(p, new Color(0.85f, 0.5f, 1), (AiState)g.Anim switch { AiState.Recover => 0.15f, AiState.Windup => 1.2f, _ => 0.6f }); break;
                 case EntKind.Creature when (Species)g.Sub == Species.Unoxcyte: _light.Add(p, new Color(1, 0.42f, 0.36f), 1.1f); break;
                 case EntKind.Lock: _light.Add(p, new Color(1, 0.16f, 0.13f), (1.25f + 0.35f * MathF.Sin(_time * 5)) * g.Anim / 255f); break;
                 case EntKind.Boss: _light.Add(p, new Color(1, 0.6f, 0.35f), 1.1f); break;
@@ -321,6 +336,7 @@ public partial class WorldView : Node2D
     static Color ShotLight(ShotKind s) => s switch
     {
         ShotKind.IceShard or ShotKind.WallSeed => new Color(0.5f, 0.8f, 1),
+        ShotKind.Shard => new Color(0.85f, 0.5f, 1),
         ShotKind.Swap => new Color(0.8f, 0.5f, 1.2f),
         ShotKind.Disc => new Color(0.5f, 1, 0.5f),
         ShotKind.Flame => new Color(1.4f, 0.8f, 0.35f),
@@ -353,6 +369,11 @@ public partial class WorldView : Node2D
             _live.Add(new Live { Fx = f, Seed = _rand.Next() });
             switch (f.Kind)
             {
+                case FxKind.Scan when f.P > 0 && a.DistanceTo(G(_c.Move.Pos)) < 24 && Scanned(b) is { } g:
+                    float done = (f.P - 1) / 254f;
+                    string name = LogEntry.Of(g.Kind, g.Sub, g.A).Name;
+                    if (done < 1 || Scan is not { Progress: 1 } was || was.Name != name) Scan = (name, done, 0);
+                    break;
                 case FxKind.Spark: Burst(a, 5, 110, Hot, 0.25f, 300, true); break;
                 case FxKind.Deflect: Burst(a, 7, 130, Volt, 0.25f, 100, true); break;
                 case FxKind.Blood: Burst(a, 6, 80, new Color(0.62f, 0.2f, 0.42f), 0.5f, 420, false, 1, b * 60); break;
@@ -396,11 +417,6 @@ public partial class WorldView : Node2D
                 _shake = MathF.Max(_shake, 2.5f);
                 Burst(p + new Vector2(R(-9, 9), 9), 1, 55, _rand.Next(3) == 0 ? Hot : Smoke, 0.5f, 200, _rand.Next(3) == 0, 2, new Vector2(0, -45));
             }
-            if (IsBlob(g) && (AiState)g.Anim == AiState.Attack && _rand.Next(2) == 0)
-            {
-                Vector2 dir = Vector2.FromAngle(g.Angle), from = p + dir * R(50, 95) + dir.Orthogonal() * R(-34, 34);
-                _parts.Add(new Particle { Pos = from, Vel = (p + dir * 26 - from) * 2.6f, Life = 0.35f, Max = 0.35f, Color = new Color(1, 0.7f, 0.68f, 0.8f), Size = 2, Glow = true });
-            }
             if (IsBlob(g) && _rand.Next(16) == 0) Burst(p + new Vector2(R(-g.A, g.A) * 0.8f, g.B - 4), 1, 16, new Color(0.62f, 0.16f, 0.2f), 0.5f, 240, false, 2);
             if (g.Has(EntFlags.Stunned) && !g.Has(EntFlags.Frozen) && _rand.Next(4) == 0) Burst(p + new Vector2(R(-8, 8), -10), 1, 20, Volt, 0.3f, 0, true);
             if (g.Has(EntFlags.Wet) && _rand.Next(14) == 0) Burst(p + new Vector2(R(-4, 4), 0), 1, 4, new Color(0.5f, 0.75f, 0.95f), 0.5f, 300);
@@ -410,8 +426,15 @@ public partial class WorldView : Node2D
             if (g.Kind == EntKind.Portal && g.Sub == (int)PortalState.Open && _rand.Next(3) == 0)
             {
                 float a = R(0, MathF.Tau);
-                var d = new Vector2(MathF.Cos(a) * 120, MathF.Sin(a) * 130);
+                var d = new Vector2(MathF.Cos(a) * 70, MathF.Sin(a) * 76);
                 _parts.Add(new Particle { Pos = p + d, Vel = -d * 0.8f, Life = 1.1f, Max = 1.1f, Color = new Color(0.78f, 0.52f, 1), Glow = true, Size = 1 });
+            }
+            if (g.Kind == EntKind.Portal && (PortalState)g.Sub is PortalState.Used or PortalState.Spent)
+            {
+                float a = R(0, MathF.Tau);
+                var rim = p + new Vector2(MathF.Cos(a) * 25, MathF.Sin(a) * 36);
+                if (_rand.Next(5) == 0) Burst(rim, 1, 6, new Color(Smoke, 0.7f), 1.8f, -22, false, 3);
+                if (g.Sub == (int)PortalState.Used && _rand.Next(3) == 0) Burst(rim, 1, 26, _rand.Next(2) == 0 ? Hot : new Color(1, 0.42f, 0.12f), 0.8f, 60, true, _rand.Next(2) + 1);
             }
         }
         if (_room.Theme == Theme.Magma && _rand.Next(6) == 0) Burst(_cam + new Vector2(R(0, 480), 270), 1, 10, Hot, 3, -14, true);
@@ -492,10 +515,36 @@ public partial class WorldView : Node2D
         bool grip = g.Has(EntFlags.Act), mouthed = grip || state is AiState.Windup or AiState.Attack;
         _mouth = Math.Clamp(_mouth + (mouthed ? 0.04f : -0.05f), 0, 1);
         float gape = grip ? 0.45f + 0.3f * MathF.Sin(_time * 9) : state == AiState.Attack ? 0.85f + 0.15f * MathF.Sin(_time * 20) : 0.3f;
-        _blob.Paint(new Blob.Pose(new(g.A, g.B), _time, g.Angle, _mouth, gape, g.HurtFlash > 0.05f), Inside);
+        _lie = Math.Clamp(_lie + (g.Has(EntFlags.Ground) ? 0.06f : -0.04f), 0, 1);
+        Sag(grid, p.Round(), g.B, _blob.Sag, 7);
+        for (int x = 0; x < Blob.W; x++) _blob.Sag[x] *= _lie;
+        _blob.Paint(new Blob.Pose(new(p.Round().X, p.Round().Y), new(g.A, g.B), _time, _lie, g.Angle, _mouth, gape, g.HurtFlash > 0.05f), Inside);
         _blobBody = Repaint(_blobBody, _blob.Body);
         _blobLips = Repaint(_blobLips, _blob.Lips);
         n.DrawTexture(_blobBody, p.Round() - new Vector2(Blob.W / 2, Blob.H / 2));
+    }
+
+    /// How far below its feet each column of something finds the ground, so that it can lie on slopes and hang over edges.
+    static void Sag(TileGrid grid, Vector2 p, float half, Span<float> sag, int blur)
+    {
+        const int most = 2;
+        Span<float> ground = stackalloc float[sag.Length];
+        int floor = (int)MathF.Round((p.Y + half) / T);
+        for (int x = 0; x < sag.Length; x++)
+        {
+            int cx = (int)MathF.Floor((p.X + x - sag.Length / 2) / T), k = 0;
+            if (Holds(cx, floor - 1)) while (k > -most && Holds(cx, floor + k - 1)) k--;
+            else while (k < most && !Holds(cx, floor + k)) k++;
+            ground[x] = k * T;
+        }
+        for (int x = 0; x < sag.Length; x++)
+        {
+            float sum = 0;
+            for (int i = -blur; i <= blur; i++) sum += ground[Math.Clamp(x + i, 0, sag.Length - 1)];
+            sag[x] = sum / (2 * blur + 1);
+        }
+
+        bool Holds(int x, int y) => grid.Solid(x, y) || Mats.Has(grid.At(x, y).Mat, MatFlags.OneWay);
     }
 
     static ImageTexture Repaint(ImageTexture? tex, byte[] px)
@@ -565,7 +614,7 @@ public partial class WorldView : Node2D
         float up = MathF.Round(pic.Tex.GetHeight() * (1 - MathF.Pow(1 - g.Anim / 255f, 3)));
         Vector2 at = p.Round() - pic.Pivot + new Vector2(0, pic.Tex.GetHeight() - up);
         n.DrawTextureRectRegion(pic.Tex, new Rect2(at, new Vector2(pic.Tex.GetWidth(), up)), new Rect2(0, 0, pic.Tex.GetWidth(), up), Flash(g));
-        if (g.Hp < 0.995f) Bar(n, p - new Vector2(8, 20), 16, g.Hp, new Color(1, 0.4f, 0.3f));
+        if (g.ShownHp < 0.995f) Bar(n, p - new Vector2(8, 20), 16, g.ShownHp, new Color(1, 0.4f, 0.3f));
     }
 
     static int PlayerColor(int session) => session - 1;
@@ -598,7 +647,7 @@ public partial class WorldView : Node2D
         if (self) return;
         string name = _c.Roster.FirstOrDefault(r => r.Id == g.Sub).Name ?? "";
         n.Text(p - new Vector2(0, 20), name, new Color(1, 0.75f, 0.7f), HorizontalAlignment.Center);
-        Bar(n, p - new Vector2(10, 17), 20, g.Hp, new Color(1, 0.35f, 0.3f));
+        Bar(n, p - new Vector2(10, 17), 20, g.ShownHp, new Color(1, 0.35f, 0.3f));
     }
 
     static void Bar(CanvasItem n, Vector2 at, float w, float k, Color c)
@@ -620,10 +669,23 @@ public partial class WorldView : Node2D
         Color mod = Flash(g);
         if (s == Species.Stalker && hidden) mod = new Color(0.7f, 0.9f, 1, 0.13f + 0.05f * MathF.Sin(t * 5));
         if (g.Has(EntFlags.Elite)) mod = mod.Blend(new Color(1, 0.45f, 0.35f, 0.25f));
-        bool flies = SpeciesInfo.Of(s).Flies;
-        Stamp(n, SpriteBank.Creature(s, g.Anim, g.Id * 0.37f + _strides.GetValueOrDefault(g.Id)), p, g.Left, mod, 0, g.Has(EntFlags.Elite) ? 1.35f : 1);
-        if (g.Hp < 0.995f && !hidden) Bar(n, p - new Vector2(8, SpeciesInfo.Of(s).HalfH + 9), 16, g.Hp, new Color(0.95f, 0.75f, 0.3f));
+        float scale = g.Has(EntFlags.Elite) ? 1.35f : 1;
+        if (s == Species.Shardback) PaintCrawler(n, g, mod, scale);
+        else Stamp(n, SpriteBank.Creature(s, g.Anim, g.Id * 0.37f + _strides.GetValueOrDefault(g.Id)), p, g.Left, mod, 0, scale);
+        if (g.ShownHp < 0.995f && !hidden) Bar(n, p - new Vector2(8, SpeciesInfo.Of(s).HalfH + 9), 16, g.ShownHp, new Color(0.95f, 0.75f, 0.3f));
         if (g.Has(EntFlags.Fed) && !hidden) Heart(n, p - new Vector2(0, SpeciesInfo.Of(s).HalfH + 16 + MathF.Round(MathF.Sin(t * 2))));
+    }
+
+    /// Tail first, so that each ball overlaps the one behind it.
+    void PaintCrawler(Canvas n, Ghost g, Color mod, float scale)
+    {
+        if (!_crawlers.TryGetValue(g.Id, out Crawler? c)) return;
+        bool lit = (AiState)g.Anim == AiState.Windup;
+        for (int i = Crawler.Parts - 1; i >= 0; i--)
+        {
+            float angle = c.Up[i].Angle() + MathF.PI / 2;
+            Stamp(n, SpriteBank.ShardbackPart(i, c.Grown, lit, c.Left(i) ? -angle : angle), c.At[i], c.Left(i), mod, 0, scale);
+        }
     }
 
     static void Heart(CanvasItem n, Vector2 at)
@@ -638,31 +700,34 @@ public partial class WorldView : Node2D
         n.DrawRect(new Rect2(at + new Vector2(0, 5), Vector2.One), c);
     }
 
+    static bool Leads(PortalState s) => s is PortalState.Open or PortalState.Used;
+    static Color Hue(PortalState s) => s is PortalState.Used or PortalState.Spent ? new Color(1, 0.5f, 0.18f) : new Color(0.68f, 0.45f, 1);
+
     /// Machinery in the wall behind the portal: rings and spokes that all lead to it, with power running inward.
     void PaintConduits(Canvas n, Vector2 c, PortalState state)
     {
-        Color metal = new(0.17f, 0.17f, 0.24f), edge = new(0.25f, 0.25f, 0.34f), live = new(0.6f, 0.4f, 1);
-        for (int i = 0; i < 16; i++)
+        Color metal = new(0.17f, 0.17f, 0.24f), edge = new(0.25f, 0.25f, 0.34f), live = Hue(state);
+        for (int i = 0; i < 12; i++)
         {
-            var d = Vector2.FromAngle((i + 0.5f) * MathF.Tau / 16);
-            n.DrawLine(c + d * 70, c + d * 640, metal, 5);
-            n.DrawLine(c + d * 70 + d.Orthogonal() * 2, c + d * 640 + d.Orthogonal() * 2, edge, 1);
-            if (state == PortalState.Off) continue;
-            for (int k = 0; k < 5; k++)
+            var d = Vector2.FromAngle((i + 0.5f) * MathF.Tau / 12);
+            n.DrawLine(c + d * 38, c + d * 150, metal, 4);
+            n.DrawLine(c + d * 38 + d.Orthogonal() * 2, c + d * 150 + d.Orthogonal() * 2, edge, 1);
+            if (state is PortalState.Off or PortalState.Spent) continue;
+            for (int k = 0; k < 2; k++)
             {
-                float at = 640 - (_time * (state == PortalState.Open ? 160 : 50) + k * 120 + i * 47) % 570;
-                n.DrawLine(c + d * at, c + d * (at + 14), new Color(live, 0.85f), 2);
+                float at = 38 + Mathf.PosMod(-_time * (Leads(state) ? 90 : 40) + k * 55 + i * 47, 110);
+                n.DrawLine(c + d * at, c + d * (at + 8), new Color(live, 0.85f), 2);
             }
         }
-        for (int r = 0; r < 4; r++)
+        for (int r = 0; r < 3; r++)
         {
-            float radius = 120 + r * 72, turn = state == PortalState.Open ? _time * (r % 2 == 0 ? 0.12f : -0.09f) : 0;
-            n.DrawArc(c, radius, 0, MathF.Tau, 72, metal, 9);
-            n.DrawArc(c, radius + 4, 0, MathF.Tau, 72, edge, 1);
-            for (int i = 0; i < 6 + r * 2; i++)
+            float radius = 62 + r * 36, turn = Leads(state) ? _time * (r % 2 == 0 ? 0.16f : -0.12f) : 0;
+            n.DrawArc(c, radius, 0, MathF.Tau, 56, metal, 6);
+            n.DrawArc(c, radius + 3, 0, MathF.Tau, 56, edge, 1);
+            for (int i = 0; i < 5 + r * 2; i++)
             {
-                float a = turn + i * MathF.Tau / (6 + r * 2);
-                n.DrawArc(c, radius, a, a + 0.2f, 6, state == PortalState.Off ? edge : new Color(live, state == PortalState.Open ? 0.9f : 0.4f), 3);
+                float a = turn + i * MathF.Tau / (5 + r * 2);
+                n.DrawArc(c, radius, a, a + 0.25f, 6, state == PortalState.Off ? edge : new Color(live, Leads(state) ? 0.9f : 0.35f), 2);
             }
         }
     }
@@ -671,29 +736,34 @@ public partial class WorldView : Node2D
 
     void PaintPortal(Canvas n, Ghost g, Vector2 p)
     {
-        Vector2 c = p - new Vector2(0, 3), oval = new(1, 1.43f);
+        Vector2 c = p - new Vector2(0, 3), oval = new(1, 1.44f);
         var state = (PortalState)g.Sub;
         n.DrawSetTransform(c.Round(), 0, oval);
-        n.DrawCircle(Vector2.Zero, 43, state == PortalState.Open ? new Color(0.13f, 0.06f, 0.26f) : new Color(0.03f, 0.03f, 0.06f, 0.88f));
-        for (int i = 0; i < 16 && state == PortalState.Open; i++)
+        n.DrawCircle(Vector2.Zero, 24, state switch
         {
-            float r = 1 - (i + _time * 1.5f % 1) / 16;
-            var col = new Color(0.45f + 0.5f * (1 - r), 0.25f + 0.45f * (1 - r), 0.85f + 0.15f * (1 - r), 0.6f);
+            PortalState.Open => new Color(0.13f, 0.06f, 0.26f), PortalState.Used => new Color(0.24f, 0.07f, 0.05f),
+            PortalState.Spent => new Color(0.09f, 0.04f, 0.04f, 0.92f), _ => new Color(0.03f, 0.03f, 0.06f, 0.88f),
+        });
+        Color far = state == PortalState.Used ? new Color(0.75f, 0.2f, 0.08f) : new Color(0.45f, 0.25f, 0.85f), near = state == PortalState.Used ? new Color(1, 0.85f, 0.45f) : new Color(0.95f, 0.7f, 1);
+        float speed = state == PortalState.Used ? 2.6f : 1.2f;
+        for (int i = 0; i < 10 && Leads(state); i++)
+        {
+            float r = 1 - (i + _time * speed % 1) / 10;
             for (int arm = 0; arm < 3; arm++)
             {
-                float a = _time * 1.2f + (1 - r) * 7 + arm * MathF.Tau / 3;
-                n.DrawArc(Vector2.Zero, 41 * r + 1, a, a + 1.5f, 14, col, 3);
+                float a = _time * speed + (1 - r) * 7 + arm * MathF.Tau / 3;
+                n.DrawArc(Vector2.Zero, 22 * r + 1, a, a + 1.5f, 12, new Color(far.Lerp(near, 1 - r), 0.65f), 2.5f);
             }
         }
         n.DrawSetTransform(Vector2.Zero);
         if (state == PortalState.Searching && Flicker())
-            for (int i = 0; i < 70; i++)
+            for (int i = 0; i < 28; i++)
             {
-                float y = R(-56, 56), half = 40 * MathF.Sqrt(1 - y * y / 3600), x = R(-half, half);
-                n.DrawRect(new Rect2((c + new Vector2(x, y)).Round(), new Vector2(R(1, 9), 1)), new Color(0.6f, 0.42f, 0.95f, 0.7f));
+                float y = R(-32, 32), half = 22 * MathF.Sqrt(1 - y * y / 1156), x = R(-half, half);
+                n.DrawRect(new Rect2((c + new Vector2(x, y)).Round(), new Vector2(R(1, 6), 1)), new Color(0.6f, 0.42f, 0.95f, 0.7f));
             }
-        Stamp(n, SpriteBank.Prop(EntKind.Portal, state == PortalState.Off ? 0 : 1), p, false, Colors.White);
-        var plate = new Rect2((p + new Vector2(-18, 59)).Round(), new Vector2(36, 13));
+        Stamp(n, SpriteBank.Prop(EntKind.Portal, state switch { PortalState.Off => 0, PortalState.Used or PortalState.Spent => 2, _ => 1 }), p, false, Colors.White);
+        var plate = new Rect2((p + new Vector2(-12, 31)).Round(), new Vector2(24, 11));
         n.DrawRect(plate, new Color(0.05f, 0.04f, 0.08f));
         n.DrawRect(plate, new Color(0.5f, 0.42f, 0.3f), false);
     }
@@ -775,7 +845,7 @@ public partial class WorldView : Node2D
                 n.DrawCircle(lens, 2.5f, new Color(1, 0.35f + 0.4f * beat, 0.3f + 0.3f * beat));
             }
             else if (g.Kind == EntKind.Portal)
-                n.Text(p + new Vector2(0, 69), g.Sub == (int)PortalState.Off ? "---" : $"{g.A | g.B << 8:000}", new Color(1, 0.72f, 0.3f), HorizontalAlignment.Center);
+                n.Text(p + new Vector2(0, 40), g.Sub == (int)PortalState.Off ? "---" : $"{g.A | g.B << 8:000}", new Color(1, 0.72f, 0.3f), HorizontalAlignment.Center);
         }
         foreach (Live l in _live) PaintFx(n, l);
         if (_fade > 0) n.DrawRect(new Rect2(-Position, View), new Color(0.01f, 0.01f, 0.03f, _fade));
@@ -803,6 +873,42 @@ public partial class WorldView : Node2D
             Vector2 q = a.Lerp(b, i / (float)k) + (i == k ? Vector2.Zero : side * (r.NextSingle() - 0.5f) * 9);
             n.DrawLine(prev.Round(), q.Round(), c);
             prev = q;
+        }
+    }
+
+    static Vector2 Extent(Ghost g) => g.Kind switch
+    {
+        EntKind.Creature => IsBlob(g) ? new Vector2(g.A, g.B) : new Vector2(SpeciesInfo.Of((Species)g.Sub).HalfW, SpeciesInfo.Of((Species)g.Sub).HalfH),
+        EntKind.Portal => new Vector2(25, 36), EntKind.Boss or EntKind.Generator => new Vector2(22, 22), EntKind.Bank => new Vector2(12, 14),
+        EntKind.Player => new Vector2(6, 10), EntKind.Pickup => new Vector2(6, 6), EntKind.Shot => new Vector2(4, 4), _ => new Vector2(8, 8),
+    };
+
+    Ghost? Scanned(Vector2 at) => _room!.Ghosts.Values.Where(g => g.Kind != EntKind.Shot || (ShotKind)g.Sub is ShotKind.Bomb or ShotKind.Mine).MinBy(g => G(g.Pos).DistanceSquaredTo(at));
+
+    /// A fan of light that closes in on whatever is being read, with brackets that fill as it goes.
+    void PaintScan(Canvas n, Vector2 from, Vector2 to, int progress)
+    {
+        var c = new Color(0.45f, 1, 0.9f);
+        if (progress == 0)
+        {
+            n.DrawLine(from, to, new Color(c, 0.16f));
+            return;
+        }
+        Ghost? g = Scanned(to);
+        if (g == null || G(g.Pos).DistanceTo(from) < 2) return;
+        Vector2 half = Extent(g) + new Vector2(3, 3), at = G(g.Pos).Round(), side = (at - from).Normalized().Orthogonal();
+        float k = progress / 255f, wide = MathF.Min(half.X, half.Y), sweep = MathF.Sin(_time * 9);
+        n.DrawColoredPolygon(new[] { from, at + side * wide, at - side * wide }, new Color(c, 0.06f));
+        n.DrawLine(from, at + side * wide * sweep, new Color(c, 0.55f));
+        var box = new Rect2((at - half).Round(), (half * 2).Round());
+        n.DrawRect(new Rect2(box.Position.X, box.End.Y - box.Size.Y * k, box.Size.X, box.Size.Y * k), new Color(c, 0.06f));
+        float arm = MathF.Min(5, wide);
+        foreach (int x in new[] { 0, 1 })
+        foreach (int y in new[] { 0, 1 })
+        {
+            Vector2 corner = box.Position + box.Size * new Vector2(x, y) - new Vector2(x, y);
+            n.DrawRect(new Rect2(corner + new Vector2(x == 0 ? 0 : 1 - arm, 0), new Vector2(arm, 1)), k >= 1 ? Colors.White : c);
+            n.DrawRect(new Rect2(corner + new Vector2(0, y == 0 ? 0 : 1 - arm), new Vector2(1, arm)), k >= 1 ? Colors.White : c);
         }
     }
 
@@ -835,6 +941,7 @@ public partial class WorldView : Node2D
                 n.DrawLine(a, b, new Color(0.7f, 0.93f, 1, 0.8f), 3);
                 n.DrawLine(a, b, Colors.White, 1);
                 break;
+            case FxKind.Scan when t < 0.045f: PaintScan(n, a, b, l.Fx.P); break;
             case FxKind.Combo when t < 0.8f:
                 n.Text(a - new Vector2(0, 8 + t * 14), ComboNames[l.Fx.P], new Color(1, 0.85f, 0.35f, MathF.Min(1, (0.8f - t) * 4)), HorizontalAlignment.Center);
                 break;

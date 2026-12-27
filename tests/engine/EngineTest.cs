@@ -29,7 +29,7 @@ public class EngineTest
             var root = new Node();
             Runner = ISceneRunner.Load(root, autoFree: true);
             root.AddChild(Server);
-            AssertBool(Server.Start(port, new ServerConfig { Seed = 21, RespawnSeconds = 0.5f, Cheats = true }, out _)).IsTrue();
+            AssertBool(Server.Start(port, new ServerConfig { Seed = 21, RespawnSeconds = 0.5f, GraceSeconds = 0, Cheats = true }, out _)).IsTrue();
             for (int i = 0; i < clients; i++)
             {
                 var v = new SubViewport { Size = new Vector2I(480, 270), HandleInputLocally = true };
@@ -132,7 +132,16 @@ public class EngineTest
         WorldView view = rig.Clients[0].View;
         uint slot = rig.Clients[0].Game.Slot;
         rig.Game.ClearCreatures(slot);
-        rig.Game.Warp(slot, new V2(300, 480));
+        float? start = null;
+        int[] bases = rig.Game.Rooms(slot).Select((r, i) => (r, i)).Where(p => p.r.Kind == RoomKind.Normal && p.r.Theme == Bounty.Core.World.Theme.Base).Select(p => p.i).ToArray();
+        for (int i = 0; i < bases.Length && start == null; i++)
+        {
+            rig.Game.Place(slot, bases[i]);
+            await rig.Until(() => rig.Clients[0].Game.Room!.Id == bases[i], "the room");
+            start = Shots.LevelStretch(rig.Clients[0].Game.Room!.Grid);
+        }
+        rig.Game.ClearCreatures(slot);
+        rig.Game.Warp(slot, new V2(start!.Value, 200));
         await rig.Ticks(60);
         rig.Press(0, Key.D);
         await rig.Ticks(60);
@@ -180,31 +189,26 @@ public class EngineTest
         AssertFloat(floor - top).IsGreater(30);
     }
 
-    /// The whole loop by hand: start both generators, walk to the portal, step through, hunt the other player, take the loot.
+    /// The whole loop by hand: switch on a portal, step through, hunt the other player, take the loot.
     [TestCase]
     public async Task APlayerInvadesThroughThePortalAndWinsAFight()
     {
         using var rig = new Rig(2);
         await rig.Joined();
-        for (int i = 0; i < 2; i++)
-        {
-            uint slot = rig.Slot(i);
-            rig.Game.Place(slot, rig.RoomOf(i, RoomKind.Generator));
-            rig.Game.ClearCreatures(slot);
-            rig.Game.Warp(slot, rig.Game.Find(slot, EntKind.Generator)!.Value.Pos);
-            await rig.Ticks(10);
-            await rig.Tap(i, Key.E);
-            AssertBool(rig.S(i).Powered).IsTrue();
-            rig.Game.Place(slot, 0);
-        }
-        await rig.Ticks(10);
-        float portal = rig.Game.Find(rig.Slot(0), EntKind.Portal)!.Value.Pos.X;
-        rig.Press(0, Key.D);
-        await rig.Until(() => MathF.Abs(rig.S(0).Pos.X - portal) < 12, "walking to the portal");
-        rig.Press(0, Key.D, false);
-        await rig.Ticks(10);
+        rig.Game.Place(rig.Slot(0), rig.RoomOf(0, RoomKind.Portal));
+        rig.Game.ClearCreatures(rig.Slot(0));
+        rig.Game.Warp(rig.Slot(0), rig.Game.Find(rig.Slot(0), EntKind.Portal)!.Value.Pos);
+        PortalState State() => (PortalState)(rig.Clients[0].Game.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Portal)?.Sub ?? 0);
+        await rig.Ticks(20);
+        AssertThat(State()).IsEqual(PortalState.Off);
         await rig.Tap(0, Key.E);
-        await rig.Until(() => rig.S(0).World == rig.S(1).World && rig.S(0).Room == rig.S(1).Room, "arriving in the other world");
+        await rig.Until(() => State() == PortalState.Searching, "the portal to search");
+        await rig.Until(() => State() == PortalState.Open, "the portal to open");
+        await rig.Tap(0, Key.E);
+        await rig.Until(() => rig.S(0).World == rig.S(1).World, "arriving in the other world");
+        await rig.Until(() => rig.Clients[1].Game.Hunters == 1, "the other player to be told");
+        rig.Game.Place(rig.Slot(1), rig.S(0).Room);
+        for (int i = 0; i < 2; i++) rig.Game.ClearCreatures(rig.Slot(i));
         await rig.Until(() => rig.Clients[0].Game.Room!.World == rig.S(1).World && rig.Clients[0].Game.Alive, "the client to follow");
         AssertInt(rig.Clients[0].Game.Room!.Ghosts.Values.Single(g => g.Kind == EntKind.Portal).A).IsEqual(1);
 
@@ -262,6 +266,22 @@ public class EngineTest
     }
 
     [TestCase]
+    public async Task TheConsoleOpensThePortal()
+    {
+        using var rig = new Rig(1);
+        await rig.Joined();
+        ClientNode c = rig.Clients[0];
+        c.Hosted = rig.Game;
+        await rig.Tap(0, Key.Quoteleft);
+        foreach (char ch in "/opensesame") rig.Type(0, ch);
+        await rig.Ticks(2);
+        rig.Game.Place(rig.Slot(0), rig.RoomOf(0, RoomKind.Portal));
+        await rig.Tap(0, Key.Enter);
+        AssertBool(c.ConsoleOpen).IsFalse();
+        await rig.Until(() => c.Game.Room!.Ghosts.Values.Any(g => g.Kind == EntKind.Portal && (PortalState)g.Sub == PortalState.Open), "the portal to open");
+    }
+
+    [TestCase]
     public async Task TheConsoleOpensADebugListThatSpawnsItems()
     {
         using var rig = new Rig(1);
@@ -300,18 +320,29 @@ public class EngineTest
         Mat under = grid.At((int)tile.X, (int)tile.Y).Mat;
         AssertString(c.Debug!.TileUnder().Name).Contains(under == Mat.Empty ? "OPEN" : under.ToString().ToUpperInvariant());
 
-        rig.Aim(0, c.Debug!.Reveal(0));
-        rig.Click(0, MouseButton.WheelDown, true);
-        rig.Click(0, MouseButton.WheelDown, false);
-        AssertInt(c.Debug.Top).IsEqual(3);
-        foreach (var item in new[] { (PickupKind.Weapon, (int)WeaponType.DiscCannon), (PickupKind.Ability, (int)Ability.PhaseDash), (PickupKind.Medkit, 0) })
+        async Task Click(Vector2 at)
         {
-            rig.Aim(0, c.Debug.Reveal(Array.IndexOf(ItemInfo.All, item)));
+            rig.Aim(0, at);
             rig.Click(0, MouseButton.Left, true);
             await rig.Ticks(3);
             rig.Click(0, MouseButton.Left, false);
-            await rig.Until(() => c.Game.Bag.Carries(item.Item1, item.Item2), item.ToString());
         }
+
+        await Click(c.Debug!.TabAt("WEAPONS"));
+        AssertString(c.Debug.Tab).IsEqual("WEAPONS");
+        rig.Aim(0, c.Debug.Reveal(PickupKind.Weapon, 1));
+        rig.Click(0, MouseButton.WheelDown, true);
+        rig.Click(0, MouseButton.WheelDown, false);
+        AssertInt(c.Debug.Top).IsEqual(3);
+        foreach (var item in new[] { ("WEAPONS", PickupKind.Weapon, (int)WeaponType.DiscCannon), ("ABILITIES", PickupKind.Ability, (int)Ability.PhaseDash), ("ITEMS", PickupKind.Medkit, 0) })
+        {
+            await Click(c.Debug.TabAt(item.Item1));
+            await Click(c.Debug.Reveal(item.Item2, item.Item3));
+            await rig.Until(() => c.Game.Bag.Carries(item.Item2, item.Item3), item.ToString());
+        }
+        await Click(c.Debug.TabAt("ENEMIES"));
+        await Click(c.Debug.Reveal(null, (int)Species.Bulwark));
+        await rig.Until(() => c.Game.Room!.Ghosts.Values.Any(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Bulwark), "the bulwark");
         AssertInt(rig.Clients[0].Game.LeftHand.Mag).IsEqual(12);
 
         await rig.Tap(0, Key.Quoteleft);
@@ -410,10 +441,10 @@ public class EngineTest
         await rig.Tap(0, Key.I);
         await rig.Ticks(3);
         Vector2 half = new(9, 9);
-        rig.Aim(0, InventoryPanel.CellAt(Zone.Hands, 1, 0) + half);
+        rig.Aim(0, GameMenu.Shift + InventoryPanel.CellAt(Zone.Hands, 1, 0) + half);
         rig.Click(0, MouseButton.Left, true);
         await rig.Ticks(3);
-        rig.Aim(0, InventoryPanel.CellAt(Zone.Hands, 6, 0) + half);
+        rig.Aim(0, GameMenu.Shift + InventoryPanel.CellAt(Zone.Hands, 6, 0) + half);
         await rig.Ticks(3);
         rig.Click(0, MouseButton.Left, false);
         await rig.Until(() => c.Bag.InLayout(3, 0)?.Weapon?.Type == WeaponType.Saber && c.RightWeapon == WeaponType.None, "the saber in the fourth loadout");
@@ -456,8 +487,48 @@ public class EngineTest
         AssertInt(rig.Clients[0].Game.LeftHand.Mag).IsEqual(12);
         await rig.Tap(0, Key.Escape);
         AssertString(rig.Clients[0].PanelName).IsEmpty();
+        foreach (string tab in GameMenu.Tabs)
+        {
+            await rig.Tap(0, Key.I);
+            Button b = rig.Clients[0].FindChildren("*", "Button", true, false).Cast<Button>().First(b => b.Text == tab.ToUpperInvariant());
+            rig.Aim(0, b.GetGlobalRect().GetCenter());
+            rig.Click(0, MouseButton.Left, true);
+            await rig.Ticks(2);
+            rig.Click(0, MouseButton.Left, false);
+            await rig.Ticks(3);
+            AssertString(rig.Clients[0].PanelName).IsEqual(tab);
+            await rig.Tap(0, Key.Escape);
+            AssertString(rig.Clients[0].PanelName).IsEmpty();
+        }
         await rig.Tap(0, Key.M);
         AssertBool(rig.Clients[0].Hud.BigMap).IsTrue();
+    }
+
+    [TestCase]
+    public async Task HoldingAScannerOnSomethingLogsItOnce()
+    {
+        using var rig = new Rig(1);
+        await rig.Joined();
+        ClientNode c = rig.Clients[0];
+        rig.Game.Give(c.Game.Slot, PickupKind.Weapon, (int)WeaponType.Scanner);
+        await rig.Until(() => c.Game.RightWeapon == WeaponType.Scanner, "the scanner in the right hand");
+        await rig.Ticks(60);
+        Ghost crate = c.Game.Room!.Ghosts.Values.Where(g => g.Kind == EntKind.Crate).MaxBy(g => g.Pos.Y)!;
+        rig.Game.Warp(c.Game.Slot, crate.Pos + new System.Numerics.Vector2(-40, -4));
+        await rig.Ticks(40);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            Vector2 at = new Vector2(crate.Pos.X, crate.Pos.Y) - c.View.CameraOrigin;
+            rig.Aim(0, at);
+            await rig.Ticks(20);
+            rig.Aim(0, new Vector2(crate.Pos.X, crate.Pos.Y) - c.View.CameraOrigin);
+            rig.Click(0, MouseButton.Right, true);
+            await rig.Ticks(150);
+            rig.Click(0, MouseButton.Right, false);
+            await rig.Ticks(10);
+        }
+        AssertInt(c.Game.Logs.Count).IsEqual(1);
+        AssertThat(c.Game.Logs[0].Kind).IsEqual(EntKind.Crate);
     }
 
     [TestCase]
@@ -485,18 +556,15 @@ public class EngineTest
             await rig.Ticks(30);
             AssertThat(c.View.CameraOrigin).IsEqual(cam);
 
-            await ClickOn("CONTROLS");
-            AssertString(c.PanelName).IsEqual("controls");
+            AssertString(c.PanelName).IsEqual("settings");
             await ClickOn("SPACE");
             await rig.Tap(0, Key.Escape);
-            AssertString(c.PanelName).IsEqual("controls");
+            AssertString(c.PanelName).IsEqual("settings");
             AssertInt(Controls.Get("jump", 0)).IsEqual((int)Key.Space);
             await ClickOn("SPACE");
             await rig.Tap(0, Key.E);
             AssertInt(Controls.Get("jump", 0)).IsEqual((int)Key.E);
             AssertInt(Controls.Get("interact", 0)).IsEqual(0);
-            await rig.Tap(0, Key.Escape);
-            AssertString(c.PanelName).IsEqual("menu");
             await rig.Tap(0, Key.Escape);
             AssertString(c.PanelName).IsEmpty();
 
@@ -532,7 +600,7 @@ public class EngineTest
         Item plate = Plate();
         await rig.Tap(0, Key.I);
         const int cell = Bounty.Core.Art.Models.GearCell;
-        Vector2 Center(Zone z, float x, float y) => InventoryPanel.Origin(z) + new Vector2(x, y) * cell;
+        Vector2 Center(Zone z, float x, float y) => GameMenu.Shift + InventoryPanel.Origin(z) + new Vector2(x, y) * cell;
         rig.Aim(0, Center(Zone.Body, plate.X + 1, plate.Y + 1.5f));
         await rig.Ticks(2);
         rig.Click(0, MouseButton.Left, true);

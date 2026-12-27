@@ -3,6 +3,7 @@ const sim = @import("sim");
 const protocol = @import("protocol.zig");
 const Server = @import("Server.zig");
 const Match = Server.Match;
+const Records = @import("Records.zig");
 const World = sim.World;
 const Vec2 = sim.Vec2;
 const Ent = sim.entity.Ent;
@@ -23,6 +24,7 @@ const Client = struct {
     refused: ?u8 = null,
     slot: ?u32 = null,
     key: u64 = 0,
+    spray_seed: u32 = 0,
     seq: u32 = 0,
     command_seq: u16 = 0,
     held: sim.Buttons = .{},
@@ -48,6 +50,7 @@ const Client = struct {
     /// Entities of the update being received.
     kinds_seen: [16]usize = @splat(0),
     portal_tally: u8 = 0,
+    token: [protocol.token_size]u8 = @splat(0),
 
     fn deinit(c: *Client) void {
         c.buf.deinit(gpa);
@@ -63,6 +66,7 @@ const Client = struct {
         w.int(u16, protocol.version);
         w.int(u64, c.nonce);
         w.int(u64, c.cookie);
+        for (c.token) |b| w.int(u8, b);
         w.text(c.name);
         c.server.receive(c.address, &buf, out);
     }
@@ -127,6 +131,8 @@ const Client = struct {
                 _ = try r.int(u64);
                 c.slot = try r.int(u32);
                 c.key = try r.int(u64);
+                _ = try r.int(u8);
+                c.spray_seed = try r.int(u32);
             },
             .state => try c.readState(&r),
             .stream => {
@@ -234,12 +240,12 @@ const Rig = struct {
     stray: usize = 0,
     failure: ?anyerror = null,
 
-    const Options = struct { capacity: u32 = 16, match: Match.Config = .{ .seed = 9, .respawn_ticks = 30 }, loss: f32 = 0 };
+    const Options = struct { capacity: u32 = 16, match: Match.Config = .{ .seed = 9, .respawn_ticks = 30, .grace_ticks = 0 }, loss: f32 = 0, keys: u64 = 7 };
 
     fn create(clients: usize, o: Options) !*Rig {
         const g = try gpa.create(Rig);
         errdefer gpa.destroy(g);
-        g.* = .{ .prng = .init(7), .server = undefined, .clients = undefined, .loss = o.loss };
+        g.* = .{ .prng = .init(o.keys), .server = undefined, .clients = undefined, .loss = o.loss };
         g.server = try .init(gpa, .{ .capacity = o.capacity, .match = o.match }, g.prng.random());
         errdefer g.server.deinit();
         g.clients = try gpa.alloc(Client, clients);
@@ -335,9 +341,34 @@ const Rig = struct {
         unreachable;
     }
 
-    /// 0 for off, 1 for searching and 2 for open.
-    fn portal(g: *Rig, i: usize) u8 {
-        return g.fixture(i, .portal).sub;
+    const Look = enum(u8) { off, searching, open, used, spent };
+
+    fn portal(g: *Rig, i: usize) Look {
+        return @fromBackingInt(@intCast(g.fixture(i, .portal).sub));
+    }
+
+    /// Takes a player to a portal of the world they are in, counting from 0.
+    fn toPortal(g: *Rig, i: usize, n: usize) !void {
+        const l = g.seat(i).land;
+        try g.place(i, l, l.portals()[n].room, null);
+        try g.run(5);
+    }
+
+    /// Opens a portal for a player and takes them through.
+    fn invade(g: *Rig, i: usize) !void {
+        try g.toPortal(i, 0);
+        try testing.expect(try g.match().forcePortal(g.seat(i)));
+        try g.through(i);
+        g.ent(i).invuln = 0;
+    }
+
+    /// Has the first player invade the second, who waits at the portal.
+    fn meet(g: *Rig) !void {
+        try g.invade(0);
+        try testing.expectEqual(g.seat(1).home, g.seat(0).land.id);
+        try g.place(1, g.seat(0).land, g.seat(0).room.?, null);
+        g.ent(1).invuln = 0;
+        try g.run(5);
     }
 
     fn use(g: *Rig, i: usize) !void {
@@ -401,7 +432,7 @@ test "each player starts in their own world" {
     const g = try Rig.create(3, .{});
     defer g.destroy();
     for (0..3) |i| {
-        try testing.expectEqual(.portal, g.node(i).kind);
+        try testing.expectEqual(.gate, g.node(i).kind);
         try testing.expectEqual(g.seat(i).home, g.clients[i].land);
         for (0..i) |k| try testing.expect(g.clients[i].land != g.clients[k].land);
         try testing.expectEqual(3, g.clients[i].last[@backingInt(protocol.Message.roster)].items[0]);
@@ -449,8 +480,7 @@ test "a repeated hello gets the same seat, a wrong version and a full server get
 test "everything needed arrives over a bad connection" {
     const g = try Rig.create(3, .{ .loss = 0.3 });
     defer g.destroy();
-    g.powerAll();
-    try g.through(0);
+    try g.meet();
     g.room(0).field.setMat(30, 15, .ice);
     try g.run(400);
     for (g.clients, 0..) |*c, i| {
@@ -463,8 +493,7 @@ test "everything needed arrives over a bad connection" {
 test "terrain changes reach everyone in the room" {
     const g = try Rig.create(2, .{});
     defer g.destroy();
-    g.powerAll();
-    try g.through(0);
+    try g.meet();
     const field = &g.room(1).field;
     field.setMat(30, 15, .ice);
     field.setFluid(33, 26, .water, 8);
@@ -514,43 +543,162 @@ test "sending input faster does not move a player faster" {
     try testing.expect(g.ent(1).pos.x - starts[1] < honest * 1.5);
 }
 
-test "portals join two worlds and keep a tally" {
+test "portals join two worlds, keep a tally and look used for a while" {
     const g = try Rig.create(2, .{});
     defer g.destroy();
-    g.powerAll();
-    try g.through(0);
+    try g.meet();
     try testing.expectEqual(g.seat(1).home, g.clients[0].land);
     try testing.expectEqual(g.room(0), g.room(1));
-    try testing.expect(g.clients[1].said("TALLY"));
+    try testing.expectEqual(.used, g.portal(0));
     try g.run(10);
     for (g.clients) |*c| {
         try testing.expectEqual(1, c.portal_tally);
         try testing.expectEqual(2, c.kinds_seen[@backingInt(sim.entity.Kind.player)]);
+        // Nobody is told who came or where.
+        try testing.expect(!c.said("P0'S") and !c.said("PORTAL"));
     }
     try g.through(0);
     try testing.expectEqual(g.seat(0).home, g.clients[0].land);
-    try testing.expectEqual(2, g.seat(1).land.tally[g.node(1).ring]);
+    try testing.expectEqual(.used, g.portal(0));
+    try testing.expectEqual(.used, g.portal(1));
+    try testing.expectEqual(2, g.seat(1).land.portalIn(g.seat(1).room.?).?.tally);
+    for (0..2) |i| g.ent(i).invuln = 1e6;
+    try g.run(151 * 60);
+    try testing.expectEqual(.open, g.portal(0));
+    try testing.expectEqual(.open, g.portal(1));
 }
 
-test "portals stay dead until both generators run" {
+test "a portal that is switched on searches for a while and opens a few rooms from someone" {
+    for (1..7) |seed| {
+        const g = try Rig.create(2, .{ .match = .{ .seed = seed, .respawn_ticks = 30, .grace_ticks = 0 } });
+        defer g.destroy();
+        for (0..2) |i| g.ent(i).invuln = 1e6;
+        try g.toPortal(0, 0);
+        g.ent(0).invuln = 1e6;
+        try testing.expectEqual(.off, g.portal(0));
+        try g.through(0);
+        try testing.expectEqual(.searching, g.portal(0));
+        try g.run(200);
+        try testing.expectEqual(.searching, g.portal(0));
+        try testing.expect(!g.seat(0).tracker);
+        try g.run(200);
+        try testing.expectEqual(.open, g.portal(0));
+        try testing.expect(g.seat(0).tracker and !g.seat(1).tracker);
+        try testing.expectEqual(g.seat(0).home, g.seat(0).land.id);
+        try g.through(0);
+        try testing.expectEqual(g.seat(1).home, g.seat(0).land.id);
+        var walk: World.Walk = undefined;
+        World.route(g.seat(1).land.world.rooms, g.seat(1).room.?, g.seat(0).room.?, &walk);
+        try testing.expect(walk.hops() >= 2 and walk.hops() <= 7);
+    }
+}
+
+test "someone who just started is left alone at first" {
+    const g = try Rig.create(2, .{ .match = .{ .seed = 9, .respawn_ticks = 30, .grace_ticks = 1000 } });
+    defer g.destroy();
+    try g.toPortal(0, 0);
+    g.ent(0).invuln = 1e6;
+    try g.through(0);
+    try g.run(700);
+    try testing.expectEqual(.searching, g.portal(0));
+    try g.run(300);
+    try testing.expectEqual(.open, g.portal(0));
+}
+
+test "hunters see where the owner of a world is, and by which portal they left" {
     const g = try Rig.create(2, .{});
     defer g.destroy();
-    for (0..2) |i| {
-        try testing.expectEqual(i, g.portal(0));
-        try g.through(0);
-        try testing.expectEqual(g.seat(0).home, g.seat(0).land.id);
-        const l = g.seat(i).land;
-        try g.place(i, l, roomOfKind(&l.world, .generator, null), null);
-        g.clear(i);
-        g.warp(i, g.fixture(i, .generator).pos);
-        try g.use(i);
-        try testing.expect(l.powered);
-        try g.place(i, l, 0, null);
-        try g.run(5);
+    const blips = &g.clients[0].last[@backingInt(protocol.Message.radar)];
+    try g.invade(0);
+    for (0..2) |i| g.ent(i).invuln = 1e6;
+    const land = g.seat(0).land;
+    for ([_]World.Kind{ .vault, .generator }) |kind| {
+        const room = roomOfKind(&land.world, kind, null);
+        try g.place(1, land, room, null);
+        try g.run(30);
+        try testing.expectEqualSlices(u8, &.{ 1, 2 }, blips.items[0..2]);
+        const n = &land.world.rooms[room];
+        try testing.expectEqual(n.x, @divFloor(std.mem.readInt(i16, blips.items[2..4], .little), 32));
+        try testing.expectEqual(n.y, @divFloor(std.mem.readInt(i16, blips.items[4..6], .little), 32));
     }
-    try testing.expectEqual(2, g.portal(0));
+    try testing.expectEqual(0, g.clients[1].count(.radar));
+
+    const door = land.world.rooms[g.seat(0).room.?];
+    try g.place(1, land, door.id, null);
+    try g.run(5);
+    try g.through(1);
+    try testing.expectEqual(g.seat(0).home, g.seat(1).land.id);
+    try g.run(30);
+    try testing.expectEqual(door.x, @divFloor(std.mem.readInt(i16, blips.items[2..4], .little), 32));
+    // Following them did not take a portal of their own, so they see nobody.
+    try testing.expectEqual(0, g.clients[1].count(.radar));
     try g.through(0);
-    try testing.expectEqual(g.seat(1).home, g.seat(0).land.id);
+    try g.run(30);
+    try testing.expectEqual(0, blips.items[0]);
+}
+
+test "hunters spread over the worlds of others" {
+    const g = try Rig.create(4, .{});
+    defer g.destroy();
+    var seen: std.StaticBitSet(4) = .empty;
+    for (0..3) |i| {
+        try g.toPortal(i, 0);
+        _ = try g.match().forcePortal(g.seat(i));
+        try g.through(i);
+        const owner = g.match().ownerOf(g.seat(i).land).?;
+        try testing.expect(owner != g.seat(i));
+        seen.set(owner - &g.match().seat[0]);
+    }
+    try testing.expectEqual(3, seen.count());
+}
+
+test "lifetime kills and deaths are kept for whoever has the same secret" {
+    const g = try Rig.create(0, .{});
+    defer g.destroy();
+    var why: [256]u8 = undefined;
+    g.server.tools.records = try .open(":memory:", g.prng.random(), &why);
+    const records = &g.server.tools.records.?;
+    gpa.free(g.clients);
+    g.clients = try gpa.alloc(Client, 3);
+    for (g.clients, 0..) |*c, i| c.* = .{ .server = &g.server, .address = Rig.addressOf(i), .nonce = i + 100, .name = "SAME", .token = @splat(@intCast(i)) };
+    for (g.clients) |*c| for (0..3) |_| {
+        c.hello(g);
+        g.server.tick(g);
+    };
+    try g.run(20);
+    try testing.expectEqual(null, g.seat(0).record);
+    const ids = [2]Records.Id{ g.seat(1).record.?, g.seat(2).record.? };
+    try testing.expect(!std.mem.eql(u8, &ids[0], &g.clients[1].token));
+    try testing.expectEqual(Records.Score{}, records.find(&ids[0]));
+    for (0..2) |_| {
+        try g.place(2, g.seat(1).land, g.seat(1).room.?, null);
+        g.ent(2).invuln = 0;
+        _ = g.room(2).hurt(g.ent(2), 999, .kinetic, g.ent(1).ref(), .zero);
+        try g.run(60);
+    }
+    try g.kill(1);
+    try g.kill(0);
+    try testing.expectEqual(Records.Score{ .kills = 2, .deaths = 1 }, records.find(&ids[0]));
+    try testing.expectEqual(Records.Score{ .deaths = 2 }, records.find(&ids[1]));
+    const c = &g.clients[2];
+    c.leave(g);
+    c.nonce = 7;
+    for (0..3) |_| {
+        c.hello(g);
+        g.server.tick(g);
+    }
+    try testing.expectEqual(ids[1], g.seat(2).record.?);
+}
+
+test "the generator powers the world" {
+    const g = try Rig.create(1, .{});
+    defer g.destroy();
+    const l = g.seat(0).land;
+    try g.place(0, l, roomOfKind(&l.world, .generator, null), null);
+    g.clear(0);
+    g.warp(0, g.fixture(0, .generator).pos);
+    try g.use(0);
+    try testing.expect(l.powered);
 }
 
 test "the survey terminal marks the vault" {
@@ -594,55 +742,43 @@ test "the core door needs the generator and the last keycard" {
     }
 }
 
-test "a third world waits until a portal is free" {
-    const g = try Rig.create(3, .{});
-    defer g.destroy();
-    g.powerAll();
-    for ([_]u8{ 2, 2, 1 }, 0..) |state, i| try testing.expectEqual(state, g.portal(i));
-    try g.kill(1);
-    try testing.expectEqual(0, g.portal(1));
-    try testing.expectEqual(2, g.portal(0));
-    try g.through(0);
-    try testing.expectEqual(g.seat(2).home, g.seat(0).land.id);
-}
-
 test "a long way home stays open" {
     // Player 0 goes through two worlds whose owners then die: both must survive until they are home again.
     const g = try Rig.create(3, .{});
     defer g.destroy();
     const m = g.match();
-    const homes = [3]u16{ g.seat(0).home, g.seat(1).home, g.seat(2).home };
-    g.powerAll();
+    try g.invade(0);
+    var lost: [2]u16 = undefined;
+    var doors: [2]u16 = undefined;
+    lost[0] = g.seat(0).land.id;
+    doors[0] = g.seat(0).room.?;
+    // Another portal than the one they came by.
+    const n: usize = @intFromBool(g.seat(0).land.portals()[0].to != null);
+    try g.toPortal(0, n);
+    try testing.expect(try m.forcePortal(g.seat(0)));
+    doors[1] = g.seat(0).room.?;
     try g.through(0);
-    var deep: [3]u16 = undefined;
-    for (1..3) |i| {
-        const l = m.landById(homes[i]).?;
-        deep[i] = roomOfKind(&l.world, .portal, 1);
-        try g.place(i, l, deep[i], null);
-    }
-    try g.place(0, m.landById(homes[1]).?, deep[1], null);
-    try g.run(5);
-    try g.through(0);
-    try testing.expectEqual(homes[2], g.seat(0).land.id);
+    lost[1] = g.seat(0).land.id;
+    try testing.expect(lost[1] != lost[0] and lost[1] != g.seat(0).home);
+    g.ent(0).invuln = 1e6;
     try g.kill(1);
     try g.kill(2);
+    try testing.expectEqual(5, m.lands.items.len);
     try g.through(0);
-    try testing.expectEqual(homes[1], g.seat(0).land.id);
-    try g.place(0, g.seat(0).land, 0, null);
+    try testing.expectEqual(lost[0], g.seat(0).land.id);
+    try g.place(0, g.seat(0).land, doors[0], null);
     try g.run(5);
     try g.through(0);
-    try testing.expectEqual(homes[0], g.seat(0).land.id);
+    try testing.expectEqual(g.seat(0).home, g.seat(0).land.id);
     try testing.expectEqual(3, m.lands.items.len);
-    try testing.expectEqual(null, m.landById(homes[1]));
-    try testing.expectEqual(null, m.landById(homes[2]));
+    for (lost) |id| try testing.expectEqual(null, m.landById(id));
 }
 
-test "a visitor keeps an abandoned world alive and can go home" {
+test "a visitor keeps an abandoned world alive and can go home, where the portal is spent" {
     const g = try Rig.create(2, .{});
     defer g.destroy();
     const lost = g.seat(1).home;
-    g.powerAll();
-    try g.through(0);
+    try g.meet();
     try g.kill(1);
     try testing.expectEqual(lost, g.seat(0).land.id);
     try testing.expect(g.seat(1).home != lost);
@@ -650,13 +786,15 @@ test "a visitor keeps an abandoned world alive and can go home" {
     try g.through(0);
     try testing.expectEqual(g.seat(0).home, g.seat(0).land.id);
     try testing.expectEqual(null, g.match().landById(lost));
+    try testing.expectEqual(.spent, g.portal(0));
+    try g.through(0);
+    try testing.expectEqual(.searching, g.portal(0));
 }
 
 test "death starts over in a new world, and the killer gets the credit" {
     const g = try Rig.create(2, .{});
     defer g.destroy();
-    g.powerAll();
-    try g.through(0);
+    try g.meet();
     g.give(0, .ability, @backingInt(sim.Ability.phase_dash));
     g.give(0, .weapon, @backingInt(sim.defs.WeaponType.saber));
     const lost = g.seat(0).home;
@@ -715,6 +853,25 @@ test "every item can be conjured but only with cheats on" {
         try g.run(5);
         try testing.expectEqual(!cheats, c.said("CHEATS ARE OFF"));
         try testing.expectEqual(c.command_seq, c.command_ack);
+    }
+}
+
+test "every creature can be brought in but only with cheats on" {
+    for ([_]bool{ false, true }) |cheats| {
+        const g = try Rig.create(1, .{ .match = .{ .seed = 9, .cheats = cheats } });
+        defer g.destroy();
+        const c = &g.clients[0];
+        for (0..256) |i| {
+            g.clear(0);
+            c.command(.{ 7, @intCast(i), 0, 0, 0, 0 }, g);
+            const found = for (g.room(0).ents()) |*e| {
+                if (e.kind == .creature and e.sub == i) break true;
+            } else false;
+            try testing.expectEqual(cheats and i < sim.defs.count(sim.defs.Species), found);
+            if (!cheats) break;
+        }
+        try g.run(5);
+        try testing.expectEqual(!cheats, c.said("CHEATS ARE OFF"));
     }
 }
 
@@ -789,6 +946,83 @@ test "hunters close behind come through the door, and others stay" {
         try testing.expectEqual(before + @intFromBool(follows), count(g.room(0), species));
         try testing.expectEqual(0, g.match().follower_len);
     }
+}
+
+test "a sentry whose prey turns back or goes on is found where it belongs" {
+    for ([_]enum { back_at_once, back_late, on }{ .back_at_once, .back_late, .on }) |way| {
+        errdefer std.debug.print("{t}\n", .{way});
+        const g = try Rig.create(1, .{});
+        defer g.destroy();
+        const land = g.seat(0).land;
+        const e = for (g.node(0).exits()) |e| {
+            if (e.gate == .none and !e.secret and (e.side == .left or e.side == .right)) break e;
+        } else return error.SkipZigTest;
+        const tile = sim.RoomBuilder.doorTile(g.node(0), e);
+        g.clear(0);
+        g.warp(0, .init(px(tile.x, 8), px(tile.y, -4)));
+        const old = g.room(0);
+        g.ent(0).invuln = 1000;
+        const home = g.ent(0).pos.add(.init(if (e.side == .left) 60 else -60, -20));
+        const beast = old.spawnCreature(.sentry, home, false);
+        beast.data.creature.home = home;
+        beast.data.creature.target = g.ent(0).ref();
+        beast.data.creature.provoked = 100;
+        old.flush();
+        g.clients[0].held = press(e.side);
+        for (0..60) |_| {
+            try g.run(1);
+            if (g.seat(0).room.? == e.neighbor) break;
+        } else return error.NeverCrossed;
+        g.clients[0].held = .{};
+        try testing.expectEqual(1, g.match().follower_len);
+        const there = count(g.room(0), .sentry);
+        if (way != .back_at_once) {
+            try g.run(240);
+            try testing.expectEqual(there + 1, count(g.room(0), .sentry));
+        }
+        const away: u16 = if (way == .on) for (land.world.rooms) |*n| {
+            if (n.id != 0 and n.id != e.neighbor and n.kind == .vault) break n.id;
+        } else unreachable else 0;
+        try g.place(0, land, away, null);
+        try g.run(400);
+        try g.place(0, land, 0, null);
+        try testing.expectEqual(0, g.match().follower_len);
+        try testing.expectEqual(1, count(g.room(0), .sentry));
+        try testing.expectEqual(there, count(land.rooms[e.neighbor].?, .sentry));
+        const found = for (g.room(0).ents()) |*o| {
+            if (o.is(.sentry)) break o;
+        } else unreachable;
+        try testing.expectEqual(null, found.data.creature.origin);
+        try testing.expect(way != .on or found.pos.dist(home) < 30);
+    }
+}
+
+test "nothing that lives here ends up pressed into a doorway" {
+    const g = try Rig.create(1, .{});
+    defer g.destroy();
+    const land = g.seat(0).land;
+    var checked: usize = 0;
+    for (land.world.rooms) |*n| {
+        if (n.kind != .normal or n.exits()[0].side.isWall() == false or checked == 12) continue;
+        checked += 1;
+        try g.place(0, land, n.id, null);
+        g.clear(0);
+        g.ent(0).invuln = 1000;
+        const r = g.room(0);
+        const door = sim.RoomBuilder.doorTile(n, n.exits()[0]);
+        const uid = r.spawnCreature(.mosshorn, .init(px(door.x, 4), px(door.y + 1, 0)), false).uid;
+        r.flush();
+        r.resolve(.{ .uid = uid }).?.left = n.exits()[0].side == .left;
+        var pressed: usize = 0;
+        for (0..1200) |_| {
+            r.tick();
+            const b = r.resolve(.{ .uid = uid }) orelse break;
+            const near = if (n.exits()[0].side == .left) b.pos.x < 9 + b.half.x else b.pos.x > r.width() - 9 - b.half.x;
+            pressed = if (near and @abs(b.vel.x) > 1) pressed + 1 else 0;
+            try testing.expect(pressed < 60);
+        }
+    }
+    try testing.expect(checked == 12);
 }
 
 fn count(r: *sim.Room, species: sim.defs.Species) usize {
@@ -1094,6 +1328,10 @@ test "the unoxcyte is waiting in its lair, keeps its wounds and stays dead" {
     const land = g.seat(0).land;
     const p = &land.prowler;
     try testing.expect(land.world.rooms[p.room].theme == .unox_vein);
+    // It may have set off already.
+    p.moving = false;
+    p.due = 0;
+    p.via = null;
     const lair = p.room;
     try g.place(0, land, lair, null);
     try g.run(2);
@@ -1172,4 +1410,46 @@ test "a radar in hand shows the unoxcyte and other players up to two rooms away"
     try g.place(1, land, far.?, null);
     try g.run(60);
     try testing.expectEqual(0, last.items[0]);
+}
+
+test "a forced portal opens at once and leads somewhere even for a lone player" {
+    const g = try Rig.create(1, .{});
+    defer g.destroy();
+    const home = g.seat(0).home;
+    try testing.expect(!try g.match().forcePortal(g.seat(0)));
+    try g.toPortal(0, 0);
+    for (0..2) |_| {
+        try testing.expect(try g.match().forcePortal(g.seat(0)));
+        try testing.expectEqual(.open, g.portal(0));
+        try testing.expectEqual(2, g.match().lands.items.len);
+    }
+    try g.through(0);
+    try testing.expect(g.seat(0).land.id != home);
+    try testing.expectEqual(.portal, g.node(0).kind);
+    try testing.expectEqual(null, g.match().ownerOf(g.seat(0).land));
+    try g.through(0);
+    try testing.expectEqual(home, g.seat(0).land.id);
+    try testing.expectEqual(1, g.match().lands.items.len);
+}
+
+test "everyone on a server gets the seed that its rooms draw sprays from" {
+    const g: *Rig = try .create(20, .{ .capacity = 32 });
+    defer g.destroy();
+    const seed = g.clients[0].spray_seed;
+    try testing.expect(seed != 0);
+    for (g.clients) |*c| try testing.expectEqual(seed, c.spray_seed);
+    for (g.server.matches) |m| try testing.expectEqual(seed, m.?.roomOf(&m.?.seat[0]).?.spray_seed);
+}
+
+test "the same world plays out differently on every server" {
+    var rooms: [2]*sim.Room = undefined;
+    var rigs: [2]*Rig = undefined;
+    for (&rigs, &rooms, 7..) |*g, *r, keys| {
+        g.* = try .create(1, .{ .keys = keys });
+        r.* = g.*.match().roomOf(&g.*.match().seat[0]).?;
+    }
+    defer for (rigs) |g| g.destroy();
+    for (rooms[0].field.cells, rooms[1].field.cells) |a, b| try testing.expectEqual(a.mat, b.mat);
+    try testing.expectEqual(rooms[0].tick_count, rooms[1].tick_count);
+    try testing.expect(rooms[0].rng.state != rooms[1].rng.state);
 }

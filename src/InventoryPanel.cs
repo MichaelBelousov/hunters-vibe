@@ -12,7 +12,7 @@ namespace Bounty;
 public partial class InventoryPanel : Control
 {
     const int Cell = Models.GearCell;
-    static readonly Rect2 Frame = new(14, 12, 452, 246);
+    public static readonly Rect2 Frame = new(14, 12, 452, 246);
     readonly GameClient _c;
     readonly List<Button> _craft = new();
     Vector2 _mouse, _pressedAt;
@@ -37,12 +37,12 @@ public partial class InventoryPanel : Control
     {
         for (int i = 0; i < _craft.Count; i++)
         {
-            _craft[i].Position = new Vector2(320, 32 + i * 30);
-            _craft[i].Size = new Vector2(136, 0);
+            _craft[i].Position = new Vector2(336, 32 + i * 30);
+            _craft[i].Size = new Vector2(124, 0);
         }
     }
 
-    public static Vector2 Origin(Zone z) => z switch { Zone.Body => new Vector2(28, 36), Zone.Hands => new Vector2(40, 222), _ => new Vector2(158, 36) };
+    public static Vector2 Origin(Zone z) => z switch { Zone.Body => new Vector2(28, 36), Zone.Hands => new Vector2(40, 222), _ => new Vector2(148, 36) };
     /// Loadouts are set apart, with the number that selects each in between.
     const int Gap = 14;
     public static Vector2 CellAt(Zone z, int x, int y) => Origin(z) + new Vector2(x * Cell + (z == Zone.Hands ? x / 2 * Gap : 0), y * Cell);
@@ -191,8 +191,6 @@ public partial class InventoryPanel : Control
 
     public override void _Draw()
     {
-        DrawRect(Frame, new Color(0.05f, 0.055f, 0.09f, 0.95f));
-        DrawRect(Frame, new Color(0.28f, 0.32f, 0.44f), false);
         this.Text(new Vector2(82, 27), "WORN", Ui.Gold, HorizontalAlignment.Center);
         for (int i = 0; i < Inventory.Layouts; i++)
         {
@@ -200,11 +198,11 @@ public partial class InventoryPanel : Control
             this.Text(Tab(i).Position + new Vector2(6, 13), $"{i + 1}", on ? Ui.Gold : _c.Bag.IsEmpty(i) ? Ui.Dim : Ui.Ink, HorizontalAlignment.Center);
         }
         this.Text(new Vector2(22, 216), "LOADOUTS", Ui.Gold);
-        this.Text(new Vector2(158, 27), "PACK", Ui.Gold);
-        this.Text(new Vector2(320, 27), "FABRICATE", Ui.Gold);
+        this.Text(new Vector2(148, 27), "PACK", Ui.Gold);
+        this.Text(new Vector2(336, 27), "FABRICATE", Ui.Gold);
         for (int i = 0; i < Recipe.All.Length; i++)
         {
-            float x = 322;
+            float x = 338;
             foreach (var (item, n) in Recipe.All[i].Cost)
             {
                 int have = _c.Bag.Count(PickupKind.Ingredient, (int)item);
@@ -234,33 +232,21 @@ public partial class InventoryPanel : Control
             var (_, w, h) = held.Shape(_rot);
             DrawItem(held, (_mouse - new Vector2(w, h) * Cell / 2).Round(), _rot, 0.8f);
         }
-        foreach (Vector2 d in new[] { Vector2.Right, Vector2.Left, Vector2.Up, Vector2.Down }) DrawLine(_mouse + d * 2, _mouse + d * 5, new Color(1, 0.9f, 0.6f));
     }
 
     void DescribeLayouts()
     {
         string[] lines = { "CLICK A LOADOUT'S NUMBER TO", "HOLD IT. NEW WEAPONS FILL", "THEM IN ORDER. DRAG TO PAIR", "ONE-HANDED ONES." };
-        for (int i = 0; i < lines.Length; i++) this.Text(new Vector2(158, 176 + i * 11), lines[i], Ui.Dim);
+        for (int i = 0; i < lines.Length; i++) this.Text(new Vector2(148, 176 + i * 11), lines[i], Ui.Dim);
     }
 
     void Describe(Item i)
     {
-        const int width = 26;
-        var at = new Vector2(158, 176);
+        var at = new Vector2(148, 176);
         this.Text(at, ItemInfo.Name(i.Kind, i.Sub) + (i.Level > 1 ? $" +{i.Level - 1}" : ""), Ui.Gold);
-        string line = "";
-        foreach (string word in (ItemInfo.Hint(i.Kind, i.Sub) + (ItemInfo.IsBound(i.Kind, i.Sub) ? ". bound to you" : "")).ToUpperInvariant().Split(' ').Append(null!))
-        {
-            if (word != null && line.Length + word.Length < width)
-            {
-                line += (line.Length > 0 ? " " : "") + word;
-                continue;
-            }
-            at.Y += 11;
-            this.Text(at, line, Ui.Ink);
-            line = word ?? "";
-        }
+        string about = ItemInfo.Hint(i.Kind, i.Sub) + (ItemInfo.IsBound(i.Kind, i.Sub) ? ". bound to you" : "");
+        foreach (string line in PixelFont.Wrap(about.ToUpperInvariant(), 176)) this.Text(at += new Vector2(0, 11), line, Ui.Ink);
         if (i.Weapon is not { Info.Life: > 0 } worn) return;
-        this.Text(new Vector2(302, 176), $"{MathF.Ceiling(worn.Condition * 100)}%", Ui.WearColor(worn.Condition), HorizontalAlignment.Right);
+        this.Text(new Vector2(326, 176), $"{MathF.Ceiling(worn.Condition * 100)}%", Ui.WearColor(worn.Condition), HorizontalAlignment.Right);
     }
 }

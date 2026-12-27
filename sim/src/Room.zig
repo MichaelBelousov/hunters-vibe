@@ -37,10 +37,12 @@ pub const medkit_heal = 45;
 /// Health comes back by itself, per second, once a player has gone this many seconds without losing any.
 pub const regen = 1;
 pub const regen_delay = 5;
-const portal_half: Vec2 = .init(48, 72);
+const portal_half: Vec2 = .init(28, 42);
 const use_reach: f32 = 26;
 /// Set in the uid of every player, so they never collide with a room's own numbering.
-const player_bit = 1 << 31;
+pub const player_bit = 1 << 31;
+/// Lost each second while on fire.
+pub const burn_damage = 7;
 
 pub const SpawnKind = enum(u8) { creature, flora, crate, lamp, terminal, portal, weapon, module, medkit, ability, boss, generator, part };
 /// Something to put in a new room. The position is where its feet go.
@@ -57,7 +59,11 @@ pub const Options = struct {
     ring: u32 = 0,
     /// Whether predators here go after other creatures for food.
     hungry: bool = false,
+    /// Whether the wall behind is flesh, which the unoxcyte can crawl on.
+    living: bool = false,
     seed: u64,
+    /// What the pattern of sprays is drawn from. Players know it, unlike `seed`, which decides everything else.
+    spray_seed: u32 = 0,
     /// Most entities at once, players included.
     max_ents: u16 = 256,
     max_players: u16 = 8,
@@ -117,8 +123,14 @@ cells: CellSim = .{},
 gates: []body.Gate,
 ring: u32,
 hungry: bool,
+living: bool,
 rng: Rng,
+spray_seed: u32,
+/// Number of the last update that players were sent.
+volley: u32 = 0,
 tick_count: u32 = 0,
+/// When its last player left, by the clock of whoever runs it.
+empty_since: u64 = 0,
 
 /// Live entities, then those added since the last flush, then one spare to write to when full.
 buf: []Ent,
@@ -133,6 +145,7 @@ seat_used: []bool,
 trails: [Trail.gaits]Trail = @splat(.{}),
 
 fx: List(entity.Fx, max_fx) = .{},
+fired: List(entity.Fired, max_fx) = .{},
 notices: List(entity.Notice, max_notices) = .{},
 events: List(entity.Event, max_events) = .{},
 /// Beam heat by tile, or by shot when negative, forgotten twice a second.
@@ -156,7 +169,7 @@ pub fn init(gpa: std.mem.Allocator, o: Options) !Room {
     errdefer gpa.free(seat_used);
     @memset(seat_used, false);
     const trails = try newTrails(gpa, field.cells.len);
-    var r: Room = .{ .trails = trails, .field = field, .gates = gates, .ring = o.ring, .hungry = o.hungry, .rng = .init(o.seed), .buf = buf, .players = players, .seat_used = seat_used };
+    var r: Room = .{ .trails = trails, .field = field, .gates = gates, .ring = o.ring, .hungry = o.hungry, .living = o.living, .rng = .init(o.seed), .spray_seed = o.spray_seed, .buf = buf, .players = players, .seat_used = seat_used };
     for (o.spawns) |s| r.spawn(s);
     for (o.locks) |at| r.locks.add(at);
     if (o.locks.len > 0) r.lockdown = .armed;
@@ -246,19 +259,46 @@ pub fn threshold(r: *const Room, at: Vec2, half: Vec2) ?Vec2 {
     return null;
 }
 
-/// Takes in a creature from another room.
-pub fn receive(r: *Room, creature: Ent, at: Vec2) void {
+/// How far from the door a creature from another room settles down.
+const welcome = [_]f32{ 140, 100, 60, 0 };
+
+/// Takes in a creature from another room, to stay around there or, with `home`, for good.
+pub fn receive(r: *Room, creature: Ent, at: Vec2, home: ?Vec2) void {
     var e = creature;
     e.uid = 0;
     e.pos = at;
     const c = &e.data.creature;
-    c.home = at;
+    if (home) |h| {
+        c.home = h;
+        c.origin = null;
+    } else {
+        const inward: f32 = if (at.x < r.width() / 2) 1 else -1;
+        c.home = for (welcome) |far| {
+            const p = at.add(.init(inward * far, 0));
+            if (!body.overlaps(r.field.view(), p, e.half)) break p;
+        } else at;
+    }
     c.bait = .none;
     c.state = .chase;
     c.t = 0.5;
     _ = r.add(e);
     r.emit(.dust, at.add(.init(0, e.half.y)), .zero, 0);
     r.flush();
+}
+
+/// Sends everyone back to where they live, after nobody has been here for a while.
+pub fn regather(r: *Room) void {
+    for (r.ents()) |*e| {
+        if (e.kind != .creature or e.is(.unoxcyte) or e.dead) continue;
+        const c = &e.data.creature;
+        c.target = .none;
+        c.trailing = false;
+        c.bait = .none;
+        c.state = .idle;
+        if (body.overlaps(r.field.view(), c.home, e.half)) continue;
+        e.pos = c.home;
+        e.vel = .zero;
+    }
 }
 
 /// Joins the room at the next flush. The pointer stays valid until then.
@@ -400,7 +440,7 @@ pub fn leave(r: *Room, e: *const Ent) Traveler {
     return t;
 }
 
-fn spawn(r: *Room, s: Spawn) void {
+pub fn spawn(r: *Room, s: Spawn) void {
     switch (s.kind) {
         .creature => _ = r.spawnCreature(@fromBackingInt(@intCast(s.sub)), s.pos, s.elite),
         .flora => r.stand(.flora, s.sub, .init(5, 6), s.pos, 12),
@@ -437,7 +477,7 @@ pub fn spawnCreature(r: *Room, s: defs.Species, feet: Vec2, elite: bool) *Ent {
     const left = r.rng.chance(0.5);
     const t = r.rng.range(0, 2);
     var pos = feet.sub(.init(r.rng.range(-6, 6), i.half_h));
-    if (body.overlaps(r.field.view(), pos, half)) pos.x = feet.x;
+    if (body.overlaps(r.field.view(), pos, half)) pos = r.freeNear(.init(feet.x, feet.y - i.half_h), half);
     return r.add(.{
         .kind = .creature,
         .sub = @backingInt(s),
@@ -449,6 +489,26 @@ pub fn spawnCreature(r: *Room, s: defs.Species, feet: Vec2, elite: bool) *Ent {
         .left = left,
         .data = .{ .creature = .{ .t = t, .home = pos, .hidden = s == .burrower or s == .stalker, .appetite = r.appetite(5, 40) } },
     });
+}
+
+/// The nearest place a body fits, no more than a few tiles off, or else where it was.
+fn freeNear(r: *const Room, at: Vec2, half: Vec2) Vec2 {
+    const most = 5;
+    var best = at;
+    var least = std.math.inf(f32);
+    var y: i32 = -most;
+    while (y <= 1) : (y += 1) {
+        var x: i32 = -2 * most;
+        while (x <= 2 * most) : (x += 1) {
+            const off: Vec2 = .init(math.float(x) * grid.tile / 2, math.float(y) * grid.tile);
+            // Rather to the side than up in the air.
+            const cost = @abs(off.x) + 2 * @abs(off.y);
+            if (cost >= least or body.overlaps(r.field.view(), at.add(off), half)) continue;
+            least = cost;
+            best = at.add(off);
+        }
+    }
+    return best;
 }
 
 /// Seconds until a creature here is hungry, which may be never.
@@ -475,7 +535,13 @@ pub fn drop(r: *Room, kind: Bag.PickupKind, sub: u8, at: Vec2, o: DropOptions) *
 }
 
 pub fn emit(r: *Room, kind: entity.FxKind, a: Vec2, b: Vec2, p: i32) void {
-    r.fx.add(.{ .kind = kind, .p = @intCast(std.math.clamp(p, 0, 255)), .a = a, .b = b });
+    const fx: entity.Fx = .{ .kind = kind, .p = @intCast(std.math.clamp(p, 0, 255)), .a = a, .b = b };
+    if (r.fx.len < max_fx or !kind.matters()) return r.fx.add(fx);
+    for (r.fx.slice()) |*old| {
+        if (old.kind.matters()) continue;
+        old.* = fx;
+        return;
+    }
 }
 
 pub fn notify(r: *Room, e: *const Ent, n: entity.Notice.Kind_, kind: Bag.PickupKind, sub: u8, level: i32) void {
@@ -523,7 +589,7 @@ pub fn stepPlayer(r: *Room, e: *Ent, input: player.Input) ?entity.Kind {
     if (e.stun > 0) in.buttons = .{};
     const air_jumps = p.move.air_jumps;
     player.step(&p.move, in, r.field.view(), r.gates, p.abilities);
-    const angle = math.float(in.aim) * (std.math.tau / 65536.0);
+    const angle = combat.roundTurn(math.float(in.aim) * (std.math.tau / 65536.0));
     const aim: Vec2 = .polar(angle);
     e.pos = p.move.pos;
     e.vel = p.move.vel;
@@ -663,7 +729,7 @@ fn environment(r: *Room, e: *Ent) void {
     if ((fire or lava) and !water and vulnerable) e.burn = @max(e.burn, 2);
     if (e.burn > 0) {
         e.burn -= dt;
-        if (!heatproof) _ = r.hurt(e, 7 * dt, .fire, .none, .zero);
+        if (!heatproof) _ = r.hurt(e, burn_damage * dt, .fire, .none, .zero);
     }
     if (e.is(.emberback) and water) _ = r.hurt(e, 10 * dt, .cold, .none, .zero);
     if (r.playerOf(e)) |p| {
@@ -714,6 +780,7 @@ pub fn hurt(r: *Room, e: *Ent, amount: f32, t: defs.DamageType, source: Ref, kno
                 c.hidden = false;
                 e.stun = 2;
             }
+            if (s == .shardback and c.state == .recover) mul *= 1.6;
             if (s == .stalker and t == .shock) c.reveal = 5;
             if (s == .volt_jelly and t == .shock) {
                 e.hp = @min(e.max_hp, e.hp + amount);
@@ -1081,6 +1148,19 @@ pub fn conjure(r: *Room, e: *Ent, kind: Bag.PickupKind, sub: u8) void {
     if (!p.bag.wants(kind, sub)) return;
     const left = give(e, p, kind, sub, .{ .count = if (kind == .ability) 1 else Bag.stack(kind, sub) });
     if (left > 0) _ = r.drop(kind, sub, e.pos, .{ .count = left });
+}
+
+/// Debug only: puts a creature a few steps ahead of a player, or as near as it fits.
+pub fn hatch(r: *Room, e: *const Ent, s: defs.Species) void {
+    const i = s.info();
+    const ahead: f32 = if (e.left) -1 else 1;
+    const feet = e.pos.add(.init(0, e.half.y));
+    const at = for ([_]f32{ 80, 50, -80, -50, 25, -25 }) |x| {
+        const spot = feet.add(.init(ahead * x, 0));
+        if (!body.overlaps(r.field.view(), spot.sub(.init(0, i.half_h)), .init(i.half_w, i.half_h))) break spot;
+    } else feet;
+    _ = r.spawnCreature(s, at, false);
+    r.flush();
 }
 
 pub fn selectLayout(r: *Room, e: *Ent, layout: u8) void {

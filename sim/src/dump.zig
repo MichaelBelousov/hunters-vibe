@@ -1,5 +1,4 @@
-//! A room's whole state as a list of words, for comparing two copies. tests/core/RoomParityTest.cs writes the same list
-//! from the C# room.
+//! A room's whole state as a list of words, for telling whether two rooms are the same.
 const std = @import("std");
 const entity = @import("entity.zig");
 const Room = @import("Room.zig");

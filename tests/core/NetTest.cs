@@ -113,9 +113,16 @@ public class NetTest
             Run(20 + Net.Latency * 4);
         }
 
-        public void PowerAll()
+        /// Has the first player invade the second, who waits at the portal.
+        public void Meet()
         {
-            foreach (GameClient c in Clients) Server.PowerOn(c.Slot);
+            uint slot = Clients[0].Slot;
+            Server.Place(slot, Server.Rooms(slot).ToList().FindIndex(r => r.Kind == RoomKind.Portal));
+            AssertInt(Server.OpenPortal(slot)).IsEqual(1);
+            Run(30 + Net.Latency * 4);
+            Through(0);
+            Server.Place(Clients[1].Slot, S(0).Room);
+            Run(30 + Net.Latency * 4);
         }
 
         public void Dispose() => Server.Dispose();
@@ -172,7 +179,7 @@ public class NetTest
     {
         using var rig = new Rig(3);
         AssertInt(rig.Clients.Select(c => c.Room!.World).Distinct().Count()).IsEqual(3);
-        AssertBool(rig.Clients.All(c => c.Room!.Kind == RoomKind.Portal && c.Alive)).IsTrue();
+        AssertBool(rig.Clients.All(c => c.Room!.Kind == RoomKind.Gate && c.Alive)).IsTrue();
         AssertInt(rig.Clients[0].Roster.Count).IsEqual(3);
         AssertString(rig.Clients[0].Roster[2].Name).IsEqual("P2");
         AssertInt(rig.Clients[0].Session).IsEqual(1);
@@ -209,9 +216,8 @@ public class NetTest
     public void EverythingArrivesOverABadConnection()
     {
         using var rig = new Rig(2, 5, 0.25f, 8);
-        rig.PowerAll();
         rig.Run(60);
-        rig.Through(0);
+        rig.Meet();
         uint slot = rig.Clients[1].Slot;
         rig.Server.SetTile(slot, 30, 15, Mat.Ice);
         rig.Server.SetTile(slot, 33, 26, Mat.Empty, Fluid.Water, 8);
@@ -237,13 +243,19 @@ public class NetTest
     public void PortalsShowTheirTallyAndWhoElseIsThere()
     {
         using var rig = new Rig(2);
-        rig.PowerAll();
-        rig.Through(0);
+        rig.Meet();
         AssertInt(rig.Clients[0].Room!.World).IsEqual(rig.S(1).Home);
-        AssertBool(rig.Clients[1].Toasts.Any(t => t.Contains("TALLY"))).IsTrue();
+        AssertInt(rig.Clients[1].Hunters).IsEqual(1);
+        AssertInt(rig.Clients[0].Hunters).IsEqual(0);
+        AssertBool(rig.Clients[1].Prey == null).IsTrue();
+        RoomView room = rig.Clients[0].Maps[rig.Clients[0].Room!.World][rig.Clients[0].Room!.Id];
+        var (px, py) = rig.Clients[0].Prey!.Value;
+        AssertBool(px >= room.X && px <= room.X + 1 && py >= room.Y && py <= room.Y + 1).IsTrue();
         foreach (GameClient c in rig.Clients)
         {
-            AssertInt(c.Room!.Ghosts.Values.Single(g => g.Kind == EntKind.Portal).A).IsEqual(1);
+            Ghost portal = c.Room!.Ghosts.Values.Single(g => g.Kind == EntKind.Portal);
+            AssertInt(portal.A).IsEqual(1);
+            AssertThat((PortalState)portal.Sub).IsEqual(PortalState.Used);
             AssertInt(c.Room!.Ghosts.Values.Count(g => g.Kind == EntKind.Player)).IsEqual(2);
         }
         rig.Through(0);
@@ -252,12 +264,30 @@ public class NetTest
     }
 
     [TestCase]
+    public void HealthBarsMoveSmoothlyToWhereTheServerSays()
+    {
+        using var rig = new Rig(1);
+        GameClient c = rig.Clients[0];
+        AssertBool(c.SpraySeed != 0).IsTrue();
+        AssertFloat(c.ShownHp).IsEqual(1);
+        rig.Server.SetBody(c.Slot, 40, 0);
+        float before = c.ShownHp;
+        for (int i = 0; i < 60; i++)
+        {
+            rig.Run(1);
+            AssertBool(c.ShownHp <= before && before - c.ShownHp < 0.13f).IsTrue();
+            before = c.ShownHp;
+        }
+        AssertFloat(c.ShownHp).IsEqualApprox(0.4f, 0.01f);
+        AssertFloat(c.Room!.Ghosts[c.Room.SelfId].ShownHp).IsEqualApprox(0.4f, 0.01f);
+    }
+
+    [TestCase]
     public void DeathIsShownAndStartsOver()
     {
         using var rig = new Rig(2);
         GameClient c = rig.Clients[0];
-        rig.PowerAll();
-        rig.Through(0);
+        rig.Meet();
         rig.Server.Give(c.Slot, PickupKind.Ability, (int)Ability.PhaseDash);
         rig.Server.Give(c.Slot, PickupKind.Weapon, (int)WeaponType.Saber);
         rig.Run(5);

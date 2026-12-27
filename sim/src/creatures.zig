@@ -26,6 +26,15 @@ const rival_distance = 110;
 /// Hunters give whoever walks in this many seconds before they come looking.
 const settle_time = 3;
 const trail_ticks = 20;
+const shards = 6;
+const shard_gravity = 460;
+/// Seconds a shardback goes bare after throwing its crystals.
+const regrow_time = 4;
+/// Seconds between two turns, so nothing trembles between two walls, and the least it rests after changing its mind.
+const turn_time = 0.3;
+const doubt = 1;
+/// Tiles of wall it crawls up.
+const climb_most = 9;
 
 pub fn think(r: *Room, e: *Ent) void {
     if (e.is(.unoxcyte)) return unoxcyte.think(r, e);
@@ -39,6 +48,8 @@ pub fn think(r: *Room, e: *Ent) void {
     c.fed = @max(0, c.fed - dt);
     c.appetite = @max(0, c.appetite - dt);
     c.sink = false;
+    c.turning = @max(0, c.turning - dt);
+    const was_left = e.left;
     if (e.stun <= 0) {
         if (r.tick_count % 10 == e.id % 10) acquire(r, e, i);
         const t = lookAt(r, c);
@@ -60,10 +71,18 @@ pub fn think(r: *Room, e: *Ent) void {
             .mosshorn => mosshorn(r, e, i, t),
             .eel => eel(r, e, i, t),
             .phage => phage(r, e, i, t),
+            .shardback => shardback(r, e, i, t),
             .unoxcyte => unreachable,
         }
     } else if (i.flies) e.vel = e.vel.scale(0.92);
     integrate(r, e, i);
+    if (e.left == was_left) return;
+    if (c.turning > 0) {
+        e.left = was_left;
+        if (c.state != .idle) return;
+        c.shots = 0;
+        c.t = @max(c.t, doubt);
+    } else c.turning = turn_time;
 }
 
 /// Where the target is, or was when it died.
@@ -218,7 +237,10 @@ fn integrate(r: *Room, e: *Ent, i: Info) void {
     e.ground = hit.floor;
     if (hit.left or hit.right) onWall(r, e, i, hit);
     if (e.ground and e.data.creature.state != .attack and e.stun > 0) e.vel.x *= 0.8;
+    const x = e.pos.x;
     r.contain(e);
+    // An open door is no way out for it.
+    if (e.pos.x != x and e.data.creature.state == .idle) e.left = e.pos.x < x;
 }
 
 fn onWall(r: *Room, e: *Ent, i: Info, hit: body.Hit) void {
@@ -233,7 +255,9 @@ fn onWall(r: *Room, e: *Ent, i: Info, hit: body.Hit) void {
         while (y <= y1) : (y += 1) combat.chipTile(r, x, y, 200, .blast);
         return;
     }
-    if (c.state == .idle) {
+    if (e.is(.shardback) and climbs(r, e)) {
+        e.vel.y = -60;
+    } else if (c.state == .idle) {
         e.left = !e.left;
     } else if (e.ground and !i.flies and !(c.target.isNone() and c.bait.isNone())) e.vel.y = -250;
 }
@@ -272,8 +296,12 @@ fn wander(r: *Room, e: *Ent, speed: f32) void {
         c.shots = @intCast(r.rng.below(3));
         if (r.rng.chance(0.4)) e.left = !e.left;
     }
+    if (c.shots == 0) {
+        e.vel.x *= 0.85;
+        return;
+    }
     if (e.ground and cliffAhead(r, e)) e.left = !e.left;
-    if (c.shots == 0) e.vel.x *= 0.85 else walk(e, speed);
+    walk(e, speed);
 }
 
 fn hover(e: *Ent, goal: Vec2, speed: f32, gain: f32) void {
@@ -583,6 +611,50 @@ fn mosshorn(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
     face(e, t);
     walk(e, i.speed * 1.3);
     if (gap(e, t) < 80 and e.ground) enter(c, .windup, 0.4);
+}
+
+/// Whether the wall ahead ends low enough to crawl over, with room to get there.
+fn climbs(r: *const Room, e: *const Ent) bool {
+    const x = grid.truncTile(e.pos.x);
+    const ahead = grid.truncTile(e.pos.x + if (e.left) -e.half.x - 3 else e.half.x + 3);
+    const foot = grid.truncTile(e.pos.y + e.half.y - 1);
+    for (1..climb_most + 1) |up| {
+        const y = foot - @as(i32, @intCast(up));
+        if (r.field.solid(x, y)) return false;
+        if (!r.field.solid(ahead, y)) return true;
+    }
+    return false;
+}
+
+/// Crawls after its target and throws the crystals off its back. Until they have grown again it is soft and shies away.
+fn shardback(r: *Room, e: *Ent, i: Info, target: ?Sight) void {
+    const c = &e.data.creature;
+    if (c.state == .recover and c.t > 0) {
+        if (target) |t| e.left = t.pos.x > e.pos.x;
+        return walk(e, i.speed * 0.7);
+    }
+    const t = target orelse {
+        c.state = .idle;
+        return if (e.ground) wander(r, e, i.speed * 0.6) else walk(e, i.speed * 0.6);
+    };
+    _ = bite(r, e, i.damage, .blade, 110, 0.8);
+    if (c.state == .windup) {
+        e.vel.x *= 0.8;
+        if (c.t > 0) return;
+        const back = e.pos.sub(.init(0, e.half.y + 3));
+        for (0..shards) |n| {
+            const time = r.rng.range(0.6, 1);
+            const off = t.pos.sub(back).add(.init((math.float(n) - (shards - 1) / 2) * 16, 0));
+            const vel: Vec2 = .init(off.x / time, off.y / time - 0.5 * shard_gravity * time);
+            _ = combat.shoot(r, e.ref(), .shard, back, vel, i.damage, .kinetic, .{ .life = 3, .gravity = shard_gravity });
+        }
+        r.emit(.shatter, back, .zero, @backingInt(grid.Mat.crystal));
+        return enter(c, .recover, regrow_time);
+    }
+    if (c.state != .chase) enter(c, .chase, 0.6);
+    face(e, t);
+    walk(e, i.speed);
+    if (c.t <= 0 and e.ground and gap(e, t) < 140) enter(c, .windup, 0.7);
 }
 
 /// Lightning fast in water and helpless out of it.

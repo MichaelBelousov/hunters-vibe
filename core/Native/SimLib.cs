@@ -13,9 +13,11 @@ namespace Bounty.Core.Native;
 public enum ItemTraits { None = 0, Exists = 1, Key = 2, Gear = 4, Bound = 8 }
 
 /// The cells of an item or grid, one bit each, row by row.
-public readonly record struct Outline(ulong Bits, byte W, byte H)
+public readonly record struct Outline(ulong Bits, ulong More, byte W, byte H)
 {
-    public bool Has(int x, int y) => x >= 0 && y >= 0 && x < W && y < H && (Bits >> (y * W + x) & 1) != 0;
+    public bool Has(int x, int y) => x >= 0 && y >= 0 && x < W && y < H && ((y * W + x < 64 ? Bits : More) >> (y * W + x & 63) & 1) != 0;
+
+    public void Deconstruct(out Outline all, out byte w, out byte h) => (all, w, h) = (this, W, H);
 
     public IEnumerable<(int X, int Y)> Cells()
     {

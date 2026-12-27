@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const sim = @import("sim");
 const Server = @import("Server.zig");
 const Udp = @import("Udp.zig");
+const Records = @import("Records.zig");
 const Io = std.Io;
 const net = Io.net;
 
@@ -22,6 +23,7 @@ pub fn main(init: std.process.Init) !void {
     var address: net.IpAddress = .{ .ip4 = .unspecified(27015) };
     var source: std.Random.IoSource = .{ .io = io };
     var cfg: Server.Config = .{ .capacity = capacity, .match = .{ .seed = source.interface().int(u64) } };
+    var scores: [:0]const u8 = "players.db";
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--cheats")) {
@@ -29,8 +31,11 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, args[i], "--seed") and i + 1 < args.len) {
             i += 1;
             cfg.match.seed = try std.fmt.parseInt(u64, args[i], 10);
+        } else if (std.mem.eql(u8, args[i], "--players") and i + 1 < args.len) {
+            i += 1;
+            scores = args[i];
         } else address = net.IpAddress.parseLiteral(args[i]) catch {
-            std.log.err("usage: bounty-server [address:port] [--seed number] [--cheats]", .{});
+            std.log.err("usage: bounty-server [address:port] [--seed number] [--cheats] [--players file.db]", .{});
             return error.BadArgument;
         };
     }
@@ -44,6 +49,11 @@ pub fn main(init: std.process.Init) !void {
     defer udp.destroy();
     var server: Server = try .init(std.heap.smp_allocator, cfg, source.interface());
     defer server.deinit();
+    var why: [256]u8 = undefined;
+    server.tools.records = Records.open(scores, source.interface(), &why) catch |err| {
+        std.log.err("cannot keep scores in {s}: {s}", .{ scores, std.mem.sliceTo(&why, 0) });
+        return err;
+    };
     std.log.info("listening on {f}", .{socket.address});
 
     var next = Io.Timestamp.now(io, .awake).nanoseconds;

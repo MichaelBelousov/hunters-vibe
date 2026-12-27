@@ -35,7 +35,7 @@ public partial class CheatConsole : Control
         if (text.Length == 0) return;
         _log.Add("> " + text);
         string reply = _run(text);
-        if (reply.Length > 0) _log.Add(reply);
+        if (reply.Length > 0) _log.AddRange(reply.Split('\n'));
         if (_log.Count > Lines) _log.RemoveRange(0, _log.Count - Lines);
         QueueRedraw();
     }

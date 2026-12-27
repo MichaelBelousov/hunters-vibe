@@ -10,6 +10,8 @@ const dt = sim.player.dt;
 pub const nobody = std.math.maxInt(u16);
 /// Has not hit anything yet.
 pub const flying = nobody - 1;
+/// The client never heard of it.
+pub const unseen = nobody - 2;
 
 pub const Bullet = struct {
     /// The same in both flights.
@@ -29,7 +31,8 @@ bullets: std.ArrayList(Bullet) = .empty,
 damage: []f32,
 
 /// Moves every bullet by one tick among players standing at `positions`. Writes whom each one that ended hit, if anyone.
-pub fn step(f: *Flight, positions: []const Vec2, hits: []u16) void {
+/// Those who are `safe` stop bullets without being hurt.
+pub fn step(f: *Flight, positions: []const Vec2, safe: []const bool, hits: []u16) void {
     var i: usize = 0;
     while (i < f.bullets.items.len) {
         const b = &f.bullets.items[i];
@@ -45,7 +48,7 @@ pub fn step(f: *Flight, positions: []const Vec2, hits: []u16) void {
                 continue;
             }
             hits[b.id] = victim;
-            if (victim != nobody) f.damage[victim] += b.damage;
+            if (victim != nobody and !safe[victim]) f.damage[victim] += b.damage;
         } else hits[b.id] = nobody;
         _ = f.bullets.swapRemove(i);
     }
@@ -85,8 +88,15 @@ test "a bullet hits the first player in its way, unless it runs out before" {
     const positions = [_]Vec2{ .init(20, 50), .init(200, 50), .init(150, 50) };
     var hits: [2]u16 = @splat(flying);
     for ([_]f32{ 1, 0.1 }, 0..) |life, id| try f.bullets.append(gpa, .{ .id = @intCast(id), .owner = 0, .pos = .init(20, 50), .vel = .init(470, 0), .half = 1, .life = life, .gravity = 0, .damage = 6 });
-    for (0..60) |_| f.step(&positions, &hits);
+    const bullet = f.bullets.items[0];
+    for (0..60) |_| f.step(&positions, &.{ false, false, false }, &hits);
     try std.testing.expectEqual([2]u16{ 2, nobody }, hits);
     try std.testing.expectEqual([3]f32{ 0, 0, 6 }, damage);
     try std.testing.expectEqual(0, f.bullets.items.len);
+
+    hits[0] = flying;
+    try f.bullets.append(gpa, bullet);
+    for (0..60) |_| f.step(&positions, &.{ false, false, true }, &hits);
+    try std.testing.expectEqual(2, hits[0]);
+    try std.testing.expectEqual(6, damage[2]);
 }

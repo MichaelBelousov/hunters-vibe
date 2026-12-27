@@ -5,15 +5,28 @@ using Godot;
 
 namespace Bounty;
 
-/// Every item in the game in a scrolling list. The wheel scrolls and a click spawns, but only while the mouse is over it,
-/// so the game stays playable with the list open. Elsewhere the mouse shows what the tile under it is.
+/// Every creature and item in the game in scrolling lists behind tabs. The wheel scrolls and a click spawns, but only while
+/// the mouse is over it, so the game stays playable with the list open. Elsewhere the mouse shows what the tile under it is.
 public partial class DebugHud : Control
 {
-    const int Row = 11, Rows = 13, Head = 14;
+    const int Row = 11, Rows = 12, Head = 30;
+    /// Creatures have no item kind. Keycards are among the items, since they open doors instead of being worn.
+    static readonly (string Name, Rect2 Box, (PickupKind? Kind, int Sub)[] List)[] Tabs =
+    {
+        ("ITEMS", new Rect2(2, 2, 47, 13), Items(i => i.Kind is not (PickupKind.Weapon or PickupKind.Ability) || ItemInfo.IsKey(i.Kind, i.Sub))),
+        ("WEAPONS", new Rect2(49, 2, 57, 13), Items(i => i.Kind == PickupKind.Weapon)),
+        ("ENEMIES", new Rect2(2, 15, 47, 13), Enumerable.Range(0, (int)Species.Count).Select(s => ((PickupKind?)null, s)).ToArray()),
+        ("ABILITIES", new Rect2(49, 15, 57, 13), Items(i => i.Kind == PickupKind.Ability && !ItemInfo.IsKey(i.Kind, i.Sub))),
+    };
+
+    static (PickupKind?, int)[] Items(Func<(PickupKind Kind, int Sub), bool> which) => ItemInfo.All.Where(which).Select(i => ((PickupKind?)i.Kind, i.Sub)).ToArray();
+
     readonly GameClient _c;
     readonly ClientInput _input;
     readonly WorldView _view;
-    int _top, _flash = -1;
+    /// How far each tab is scrolled.
+    readonly int[] _tops = new int[Tabs.Length];
+    int _tab, _flash = -1;
     float _flashTime;
 
     public DebugHud(GameClient c, ClientInput input, WorldView view)
@@ -22,32 +35,48 @@ public partial class DebugHud : Control
         _input = input;
         _view = view;
         MouseFilter = MouseFilterEnum.Stop;
-        Position = new Vector2(366, 84);
+        Position = new Vector2(366, 80);
         Size = new Vector2(108, Head + Rows * Row + 3);
     }
 
-    /// Screen position of an item's row, scrolling the list so that it shows.
-    public Vector2 Reveal(int item)
+    (PickupKind? Kind, int Sub)[] List => Tabs[_tab].List;
+
+    public int Top
     {
-        _top = Math.Clamp(item, 0, ItemInfo.All.Length - Rows);
-        return Position + new Vector2(30, Head + (item - _top) * Row + Row / 2);
+        get => _tops[_tab];
+        private set => _tops[_tab] = Math.Clamp(value, 0, Math.Max(0, List.Length - Rows));
     }
 
-    public int Top => _top;
+    public string Tab => Tabs[_tab].Name;
+
+    /// Screen position of a tab.
+    public Vector2 TabAt(string name) => Position + Tabs.First(t => t.Name == name).Box.GetCenter();
+
+    /// Screen position of an entry of the open tab, scrolling so that it shows.
+    public Vector2 Reveal(PickupKind? kind, int sub)
+    {
+        int row = Array.IndexOf(List, (kind, sub));
+        Top = row;
+        return Position + new Vector2(30, Head + (row - Top) * Row + Row / 2);
+    }
 
     int Under(Vector2 at)
     {
         int row = (int)MathF.Floor((at.Y - Head) / Row);
-        return row is >= 0 and < Rows && at.X >= 0 && at.X < Size.X ? _top + row : -1;
+        return row is >= 0 and < Rows && Top + row < List.Length && at.X >= 0 && at.X < Size.X ? Top + row : -1;
     }
 
     public override void _GuiInput(InputEvent e)
     {
         if (e is not InputEventMouseButton { Pressed: true } b) return;
         AcceptEvent();
-        _top = Math.Clamp(_top + ClientInput.Wheel(e) * 3, 0, ItemInfo.All.Length - Rows);
-        if (b.ButtonIndex != MouseButton.Left || Under(b.Position) is not (>= 0 and var i)) return;
-        _c.Spawn(ItemInfo.All[i].Kind, ItemInfo.All[i].Sub);
+        Top += ClientInput.Wheel(e) * 3;
+        if (b.ButtonIndex != MouseButton.Left) return;
+        int tab = Array.FindIndex(Tabs, t => t.Box.HasPoint(b.Position));
+        if (tab >= 0) (_tab, _flash) = (tab, -1);
+        if (Under(b.Position) is not (>= 0 and var i)) return;
+        if (List[i].Kind is { } kind) _c.Spawn(kind, List[i].Sub);
+        else _c.Spawn((Species)List[i].Sub);
         (_flash, _flashTime) = (i, 0.15f);
     }
 
@@ -88,9 +117,9 @@ public partial class DebugHud : Control
         if (traits != "") this.Text(at + new Vector2(2, 19), traits, Ui.Dim);
     }
 
-    static Color Tint(PickupKind k) => k switch
+    static Color Tint(PickupKind? k) => k switch
     {
-        PickupKind.Weapon => Ui.Ink, PickupKind.Ability => new Color(0.8f, 0.6f, 1), PickupKind.Module => new Color(0.5f, 0.85f, 1),
+        null => Ui.Bad, PickupKind.Weapon => Ui.Ink, PickupKind.Ability => new Color(0.8f, 0.6f, 1), PickupKind.Module => new Color(0.5f, 0.85f, 1),
         PickupKind.Medkit => new Color(1, 0.55f, 0.55f), PickupKind.Part => new Color(0.8f, 0.6f, 1), _ => new Color(0.6f, 0.9f, 0.6f),
     };
 
@@ -100,21 +129,29 @@ public partial class DebugHud : Control
         int hover = Under(mouse);
         DrawRect(new Rect2(Vector2.Zero, Size), new Color(0.05f, 0.055f, 0.09f, 0.9f));
         DrawRect(new Rect2(Vector2.Zero, Size), Ui.Bad, false);
-        this.Text(new Vector2(4, 10), "DEBUG: SPAWN", Ui.Bad);
-        for (int r = 0; r < Rows; r++)
+        for (int t = 0; t < Tabs.Length; t++)
         {
-            int i = _top + r;
-            var (kind, sub) = ItemInfo.All[i];
+            Rect2 box = Tabs[t].Box;
+            if (t == _tab) DrawRect(box, new Color(0.2f, 0.23f, 0.34f));
+            this.Text(box.Position + new Vector2(2, 10), Tabs[t].Name, box.HasPoint(mouse) ? Ui.Gold : t == _tab ? Ui.Ink : Ui.Dim);
+        }
+        for (int r = 0; r < Math.Min(Rows, List.Length); r++)
+        {
+            int i = Top + r;
+            var (kind, sub) = List[i];
             var at = new Vector2(2, Head + r * Row);
             if (i == _flash && _flashTime > 0) DrawRect(new Rect2(at, new Vector2(Size.X - 7, Row)), new Color(0.5f, 0.4f, 0.15f));
             else if (i == hover) DrawRect(new Rect2(at, new Vector2(Size.X - 7, Row)), new Color(0.2f, 0.23f, 0.34f));
-            this.Text(at + new Vector2(2, 9), ItemInfo.Name(kind, sub), i == hover ? Ui.Gold : Tint(kind));
+            this.Text(at + new Vector2(2, 9), kind is { } k ? ItemInfo.Name(k, sub) : SpeciesInfo.Of((Species)sub).Name, i == hover ? Ui.Gold : Tint(kind));
         }
-        float track = Rows * Row, bar = track * Rows / ItemInfo.All.Length;
-        DrawRect(new Rect2(Size.X - 4, Head + (track - bar) * _top / (ItemInfo.All.Length - Rows), 2, bar), Ui.Dim);
+        if (List.Length > Rows)
+        {
+            float track = Rows * Row, bar = track * Rows / List.Length;
+            DrawRect(new Rect2(Size.X - 4, Head + (track - bar) * Top / (List.Length - Rows), 2, bar), Ui.Dim);
+        }
         if (hover >= 0)
         {
-            Pic pic = SpriteBank.Icon(ItemInfo.All[hover].Kind, ItemInfo.All[hover].Sub);
+            Pic pic = List[hover].Kind is { } k ? SpriteBank.Icon(k, List[hover].Sub) : SpriteBank.Creature((Species)List[hover].Sub, 0, 0);
             var spot = new Vector2(-28, Math.Clamp(mouse.Y, 24, Size.Y - 24));
             DrawRect(new Rect2(spot - new Vector2(24, 24), new Vector2(48, 48)), new Color(0.05f, 0.055f, 0.09f, 0.9f));
             DrawTexture(pic.Tex, (spot - pic.Pivot).Round());

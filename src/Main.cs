@@ -53,7 +53,7 @@ public partial class Main : Node
     {
         _server = new ServerNode { Name = "Server" };
         AddChild(_server);
-        if (_server.Start(port, new ServerConfig { Seed = seed, Cheats = OS.IsDebugBuild() }, out string why))
+        if (_server.Start(port, new ServerConfig { Seed = seed, Cheats = OS.IsDebugBuild(), Scores = ProjectSettings.GlobalizePath("user://players.db") }, out string why))
         {
             error = "";
             return true;
@@ -77,7 +77,7 @@ public partial class Main : Node
         _menu?.QueueFree();
         _menu = null;
         Input.MouseMode = Input.MouseModeEnum.Hidden;
-        _client = new ClientNode(address, port, _name) { Name = "Client", Hosted = _server?.Game };
+        _client = new ClientNode(address, port, _name, Identity.Load()) { Name = "Client", Hosted = _server?.Game };
         _client.Left += why => Callable.From(() => Return(why)).CallDeferred();
         AddChild(_client);
     }

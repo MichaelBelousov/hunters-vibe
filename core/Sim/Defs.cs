@@ -10,7 +10,7 @@ public enum WeaponType : byte
     None, Sidearm, MachineGun, Shotgun, Sniper, Laser, Lightning, Saber, Halberd, Nunchuks, Missiles, Bombs, Napalm,
     FreezeRay, FlameThrower, Grenades, Swapper, Ricochet, WallGun, Mines,
     Smg, SawnOff, HandCannon, LaserPistol, ShockPistol, MicroSeekers, NapalmPistol, FrostPistol, Torch, GrenadePistol,
-    SwapCannon, DiscCannon, Rampart, MineLauncher, BombLauncher, Radar, Count
+    SwapCannon, DiscCannon, Rampart, MineLauncher, BombLauncher, Radar, Scanner, Count
 }
 
 public enum Module : byte { Vital, Overclock, Capacitor, Plating, Servo, Loader, Count }
@@ -59,6 +59,7 @@ public sealed record WeaponInfo(string Name, string Hint, int Hands, int Mag, fl
         ("MINE LAUNCHER", "throws three mines at a time / F: detonate"),
         ("BOMB LAUNCHER", "tap: launch far, hold: detonate"),
         ("RADAR", "something is out there"),
+        ("SCANNER", "hold it on something"),
     };
 
     static readonly WeaponInfo[] Table = Words.Select((w, i) =>
@@ -76,12 +77,12 @@ public sealed record WeaponInfo(string Name, string Hint, int Hands, int Mag, fl
 
 public enum Species : byte
 {
-    Skitter, Bulwark, VoltJelly, Burrower, Emberback, Rimewing, Stalker, Sentry, Mosshorn, Eel, Phage, Unoxcyte, Count
+    Skitter, Bulwark, VoltJelly, Burrower, Emberback, Rimewing, Stalker, Sentry, Mosshorn, Eel, Phage, Unoxcyte, Shardback, Count
 }
 
 public sealed record SpeciesInfo(string Name, bool Flies, float HalfW, float HalfH)
 {
-    static readonly string[] Names = { "SKITTER", "BULWARK", "VOLTJELLY", "BURROWER", "EMBERBACK", "RIMEWING", "STALKER", "SENTRY", "MOSSHORN", "SHOAL EEL", "PHAGE", "UNOXCYTE" };
+    static readonly string[] Names = { "SKITTER", "BULWARK", "VOLTJELLY", "BURROWER", "EMBERBACK", "RIMEWING", "STALKER", "SENTRY", "MOSSHORN", "SHOAL EEL", "PHAGE", "UNOXCYTE", "SHARDBACK" };
 
     static readonly SpeciesInfo[] Table = Names.Select((name, i) =>
     {

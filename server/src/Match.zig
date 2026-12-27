@@ -1,12 +1,13 @@
 //! One round between the players of one group. Each owns a world; a room only runs while someone is in it, and each player
 //! hears only about the room they are in. Portals are joins between two worlds: each leads to exactly one other portal and
-//! back. A world's portals are dead until its generator runs, then each pairs up with a free portal of the same ring in
-//! another powered world. A join lasts as long as both worlds do.
+//! back. They are dead until someone switches one on, which then opens to the world of another player, a few rooms from
+//! them. A join lasts as long as both worlds do.
 const std = @import("std");
 const sim = @import("sim");
 const protocol = @import("protocol.zig");
 const Stream = @import("Stream.zig");
 const Prowler = @import("Prowler.zig");
+const Records = @import("Records.zig");
 const Room = sim.Room;
 const World = sim.World;
 const Vec2 = sim.Vec2;
@@ -39,13 +40,27 @@ const max_credit = 12;
 const max_lead = 10 * rate;
 /// Worlds a player remembers the map of.
 const max_atlas = 24;
+/// Between switching a portal on and the earliest it can open, and how long one looks used.
+const opening_ticks = 6 * rate;
+const used_ticks = 150 * rate;
+/// How often portals look for another world.
+const seek_ticks = rate / 2;
+/// How many doors from their prey hunters arrive, if possible and at the least.
+const arrival_doors = 5;
+const least_doors = 2;
 /// Fits the largest room even if no two neighbouring tiles are alike.
 const scratch_size = 48 * 1024;
 
 pub const Config = struct {
     seed: u64 = 1,
+    /// Known to every player, see `sim.Room.Options`.
+    spray_seed: u32 = 0,
+    /// Known to nobody. Decides what happens in rooms, while `seed` only decides what they look like.
+    secret: u64 = 0,
     respawn_ticks: u32 = 3 * rate,
     reset_ticks: u32 = 25 * rate,
+    /// How long nobody new gets into the world of someone who just started.
+    grace_ticks: u32 = 60 * rate,
     /// Lets every client conjure items. Only for debugging and tests.
     cheats: bool = false,
 };
@@ -58,6 +73,8 @@ pub const Tools = struct {
     /// Making a world takes a good part of a tick, so only one is made in each. Everyone else waits their turn.
     may_make_world: bool = true,
     log: Log = .{},
+    /// Lifetime scores, if anyone keeps them.
+    records: ?Records = null,
 
     pub fn init(gpa: std.mem.Allocator) !Tools {
         const builder: *RoomBuilder = try .create(gpa);
@@ -68,6 +85,7 @@ pub const Tools = struct {
     pub fn deinit(t: *Tools) void {
         t.builder.destroy(t.gpa);
         t.gpa.destroy(t.scratch);
+        if (t.records) |*r| r.close();
     }
 };
 
@@ -76,11 +94,9 @@ pub const Log = struct {
     buf: [4096]u8 = undefined,
     len: usize = 0,
 
-    fn add(l: *Log, line: []const u8) void {
-        if (l.len + line.len + 1 > l.buf.len) return;
-        @memcpy(l.buf[l.len..][0..line.len], line);
-        l.buf[l.len + line.len] = '\n';
-        l.len += line.len + 1;
+    pub fn add(l: *Log, comptime fmt: []const u8, args: anytype) void {
+        const line = std.fmt.bufPrint(l.buf[l.len..], fmt ++ "\n", args) catch return;
+        l.len += line.len;
     }
 
     /// What was logged since the last time. Valid until the next line.
@@ -92,6 +108,18 @@ pub const Log = struct {
 
 const Door = struct { land: u16, room: u16 };
 
+pub const Portal = struct {
+    room: u16,
+    /// The other side.
+    to: ?Door = null,
+    /// Since someone switched it on, when it may open, and the life of whoever did.
+    seeks_from: ?u64 = null,
+    by: u32 = 0,
+    /// How often someone went through, and until when that shows.
+    tally: u16 = 0,
+    used_until: u64 = 0,
+};
+
 /// A world somebody owns or owned.
 pub const Land = struct {
     id: u16,
@@ -100,20 +128,41 @@ pub const Land = struct {
     rooms: []?*Room,
     /// Where someone appears in each room built so far who did not come through a door.
     hubs: []Vec2,
-    /// The portal hall of each ring, what its portal joins, and how often that was used.
-    halls: [World.ring_count]u16,
-    joins: [World.ring_count]?Door = @splat(null),
-    tally: [World.ring_count]u16 = @splat(0),
+    portal_buf: [World.max_portals]Portal = undefined,
+    portal_len: usize = 0,
+    /// Nobody new gets in before.
+    open_from: u64,
     powered: bool = false,
     prowler: Prowler,
+
+    pub fn portals(l: *Land) []Portal {
+        return l.portal_buf[0..l.portal_len];
+    }
+
+    pub fn portalIn(l: *Land, room: u16) ?*Portal {
+        for (l.portals()) |*p| {
+            if (p.room == room) return p;
+        }
+        return null;
+    }
+
+    fn joinsTo(l: *Land, other: u16) usize {
+        var n: usize = 0;
+        for (l.portals()) |p| n += @intFromBool(p.to != null and p.to.?.land == other);
+        return n;
+    }
 };
 
 /// A creature on its way through a door behind a player.
-const Follower = struct { ent: Ent, land: u16, room: u16, at: Vec2, due: u64 };
+const Follower = struct { ent: Ent, land: u16, from: u16, room: u16, at: Vec2, due: u64 };
 const max_followers = 8;
 /// How close behind it has to be, and how many come at once.
 const follow_distance = 220;
 const follow_count = 2;
+/// After how long in an empty room creatures are back where they live.
+const regather_ticks = 5 * rate;
+/// How long it takes one to come home after whoever it lost.
+const return_ticks = rate;
 
 const RoomSet = std.StaticBitSet(512);
 const Page = struct { land: u16, rooms: RoomSet };
@@ -131,6 +180,10 @@ pub const Seat = struct {
     home: u16 = 0,
     /// Names this player within rooms. New with every life.
     life: u32 = 0,
+    /// Whether they see where the owner of any other world they are in is.
+    tracker: bool = false,
+    /// What lifetime scores are kept under.
+    record: ?Records.Id = null,
     /// Counts rooms entered, so clients can tell which one an update is about.
     serial: u16 = 0,
     respawn_in: u32 = 0,
@@ -305,7 +358,7 @@ fn shout(m: *Match, s: *Seat, comptime fmt: []const u8, args: anytype) void {
 
 fn shoutAll(m: *Match, comptime fmt: []const u8, args: anytype) void {
     const w = m.compose(fmt, args);
-    m.tools.log.add(w.written()[2..]);
+    m.tools.log.add("{s}", .{w.written()[2..]});
     m.sendAll(w.written());
 }
 
@@ -322,6 +375,7 @@ fn startRun(m: *Match, s: *Seat) !void {
     s.inputs = @splat(.{});
     s.stream.send(m.message(.new_run).written());
     s.home = l.id;
+    s.tracker = false;
     m.lives = m.lives % std.math.maxInt(u31) + 1;
     s.life = m.lives;
     s.room = null;
@@ -341,9 +395,11 @@ fn addLand(m: *Match, s: *Seat) !*Land {
     @memset(rooms, null);
     const hubs = try gpa.alloc(Vec2, rooms.len);
     errdefer gpa.free(hubs);
-    l.* = .{ .id = id, .owner = m.idOf(s) - 1, .world = world, .rooms = rooms, .hubs = hubs, .halls = undefined, .prowler = .init(&world) };
+    l.* = .{ .id = id, .owner = m.idOf(s) - 1, .world = world, .rooms = rooms, .hubs = hubs, .open_from = m.now + m.cfg.grace_ticks, .prowler = .init(&world) };
     for (world.rooms) |*n| {
-        if (n.kind == .portal) l.halls[n.ring] = n.id;
+        if (n.kind != .portal or l.portal_len == l.portal_buf.len) continue;
+        l.portal_buf[l.portal_len] = .{ .room = n.id };
+        l.portal_len += 1;
     }
     try m.lands.append(gpa, l);
     for (0..std.math.maxInt(u16)) |_| {
@@ -384,12 +440,13 @@ fn openRoom(m: *Match, l: *Land, id: u16) !*Room {
     m.tools.builder.build(&l.world, node);
     var o = m.tools.builder.options();
     o.max_ents = max_ents;
+    o.spray_seed = m.cfg.spray_seed;
+    o.seed = sim.Rng.hash(m.cfg.secret, m.idOf(&m.seat[l.owner]), l.id, id);
     o.max_players = seats;
     r.* = try .init(gpa, o);
     l.rooms[id] = r;
     l.hubs[id] = m.tools.builder.hub;
-    showState(l, id);
-    if (node.kind == .portal) m.joinPortals();
+    m.showState(l, id);
     return r;
 }
 
@@ -417,9 +474,11 @@ fn settle(m: *Match, s: *Seat, traveler: Room.Traveler, l: *Land, id: u16, at: ?
     };
     t.player.at_home = s.home == l.id;
     setPower(&t.ent, &t.player, l.powered);
+    if (r.players.len == 0 and r.empty_since > 0 and m.now > r.empty_since + regather_ticks) r.regather();
     if (r.enter(t, pos) == null) return false;
     s.land = l;
     s.room = id;
+    m.recall(l, id);
     s.serial +%= 1;
     s.lively_until = m.now + rate;
     m.sendRoom(s, r);
@@ -437,13 +496,15 @@ fn vacate(m: *Match, s: *Seat) void {
 }
 
 fn restIfEmpty(m: *Match, l: *Land, id: u16) void {
-    for (&m.seat) |*o| {
-        if (o.live and o.room == id and o.land == l) return;
-    }
+    const peopled: Peopled = .{ .m = m, .l = l };
+    if (peopled.has(id)) return;
     const r = l.rooms[id].?;
     if (l.prowler.room == id) l.prowler.withdraw(r);
     r.fx.len = 0;
+    r.fired.len = 0;
     r.notices.len = 0;
+    r.empty_since = m.now;
+    m.sendHome(l, id, r);
     r.flush();
     r.rest(m.tools.gpa);
 }
@@ -525,6 +586,7 @@ pub fn tick(m: *Match) void {
     }
     m.bringFollowers();
     for (m.lands.items) |l| m.prowl(l);
+    if (m.now % seek_ticks == 0) m.tendPortals();
     for (0..seats) |i| {
         const r = m.firstIn(i) orelse continue;
         r.tick();
@@ -537,6 +599,26 @@ pub fn tick(m: *Match) void {
         m.reset_in = n -| 1;
         if (n == 0) m.resetRound();
     }
+}
+
+/// Everyone in a room.
+const Guests = struct {
+    m: *Match,
+    room: *Room,
+    i: usize = 0,
+
+    fn next(g: *Guests) ?*Seat {
+        while (g.i < seats) {
+            const s = &g.m.seat[g.i];
+            g.i += 1;
+            if (s.live and g.m.roomOf(s) == g.room) return s;
+        }
+        return null;
+    }
+};
+
+fn guests(m: *Match, r: *Room) Guests {
+    return .{ .m = m, .room = r };
 }
 
 /// The room a seat is in, if no earlier seat is in the same one.
@@ -603,7 +685,7 @@ fn readTerminal(m: *Match, s: *Seat) void {
     const n = &s.land.world.rooms[s.room.?];
     if (n.ring >= World.ring_count) return;
     const t = &s.land.world.targets[n.ring];
-    const here = n.kind == .portal;
+    const here = n.kind == .gate;
     const bag = &m.roomOf(s).?.playerOf(m.entOf(s).?).?.bag;
     // Another terminal, another piece, as long as any are missing.
     const part: ?usize = for (0..Bag.parts_per_key) |i| {
@@ -616,15 +698,15 @@ fn readTerminal(m: *Match, s: *Seat) void {
     w.tag(World.Kind.vault);
     w.place(t.vault);
     if (!here) {
-        w.tag(World.Kind.portal);
-        w.place(t.portal);
+        w.tag(World.Kind.gate);
+        w.place(t.gate);
     }
     if (part) |k| {
         w.tag(World.Kind.security);
         w.place(t.parts[k]);
     }
     s.stream.send(w.written());
-    m.shout(s, "SURVEY: VAULT{s}{s} MARKED", .{ if (here) "" else ", PORTAL", if (part == null) "" else ", KEYCARD" });
+    m.shout(s, "SURVEY: VAULT{s}{s} MARKED", .{ if (here) "" else ", GATE", if (part == null) "" else ", KEYCARD" });
 }
 
 /// Hands a player to the neighbouring room once their centre passes a doorway.
@@ -689,7 +771,7 @@ fn findFollowers(m: *Match, s: *Seat, door: Vec2, side: World.Side, to: *Room, i
         if (n == follow_count or m.follower_len + n == max_followers) break;
         const at = to.threshold(there, e.half) orelse continue;
         const seconds = 0.6 + away / species.info().speed;
-        m.followers[m.follower_len + n] = .{ .ent = e.*, .land = s.land.id, .room = id, .at = at, .due = m.now + @as(u64, @intFromFloat(seconds * rate)) };
+        m.followers[m.follower_len + n] = .{ .ent = e.*, .land = s.land.id, .from = s.room.?, .room = id, .at = at, .due = m.now + @as(u64, @intFromFloat(seconds * rate)) };
         n += 1;
     }
     return n;
@@ -704,78 +786,203 @@ fn bringFollowers(m: *Match) void {
         m.follower_len -= 1;
         m.followers[i] = m.followers[m.follower_len];
         const l = m.landById(f.land) orelse continue;
-        const r = m.openRoom(l, f.room) catch continue;
-        r.receive(f.ent, f.at);
-        m.restIfEmpty(l, f.room);
+        const peopled: Peopled = .{ .m = m, .l = l };
+        // Whoever it was after may have turned back or gone on.
+        const id = if (peopled.has(f.room)) f.room else f.from;
+        m.settleBeast(l, f.ent, f.from, id, if (id == f.room) f.at else f.ent.pos);
+    }
+}
+
+/// Puts a creature that lived in, or was a guest of, one room in this one.
+fn settleBeast(m: *Match, l: *Land, beast: Ent, from: u16, id: u16, at: Vec2) void {
+    const r = m.openRoom(l, id) catch return;
+    var e = beast;
+    const c = &e.data.creature;
+    const origin = c.origin orelse sim.entity.Origin{ .room = from, .home = c.home };
+    c.origin = origin;
+    r.receive(e, at, if (origin.room == id) origin.home else null);
+    const peopled: Peopled = .{ .m = m, .l = l };
+    if (!peopled.has(id)) r.rest(m.tools.gpa);
+}
+
+/// Brings back whoever just set off after a player who is here again.
+fn recall(m: *Match, l: *Land, id: u16) void {
+    var i = m.follower_len;
+    while (i > 0) {
+        i -= 1;
+        const f = m.followers[i];
+        if (f.land != l.id or f.from != id or f.room == id) continue;
+        m.follower_len -= 1;
+        m.followers[i] = m.followers[m.follower_len];
+        m.settleBeast(l, f.ent, id, id, f.ent.pos);
+    }
+}
+
+/// Has a creature come home through the door between two rooms, for someone to see. Returns false if it cannot.
+fn sendAfter(m: *Match, l: *Land, from: u16, e: *const Ent, home: u16) bool {
+    if (m.follower_len == max_followers) return false;
+    const r = l.rooms[home] orelse return false;
+    const n = &l.world.rooms[home];
+    for (n.exits()) |exit| {
+        if (exit.neighbor != from) continue;
+        const door = RoomBuilder.doorTile(n, exit);
+        const at = r.threshold(.init((sim.math.float(door.x) + 0.5) * sim.grid.tile, sim.math.float(door.y) * sim.grid.tile), e.half) orelse continue;
+        m.followers[m.follower_len] = .{ .ent = e.*, .land = l.id, .from = home, .room = home, .at = at, .due = m.now + return_ticks };
+        m.follower_len += 1;
+        return true;
+    }
+    return false;
+}
+
+/// Sends creatures that followed someone in here home, now that nobody can see it.
+fn sendHome(m: *Match, l: *Land, id: u16, r: *Room) void {
+    const peopled: Peopled = .{ .m = m, .l = l };
+    for (r.ents()) |*e| {
+        if (e.kind != .creature or e.dead) continue;
+        const origin = e.data.creature.origin orelse continue;
+        if (peopled.has(origin.room)) {
+            if (!m.sendAfter(l, id, e, origin.room)) continue;
+        } else m.settleBeast(l, e.*, origin.room, origin.room, origin.home);
+        e.dead = true;
     }
 }
 
 pub fn powerOn(m: *Match, l: *Land) void {
     if (l.powered) return;
     l.powered = true;
-    for (l.rooms, 0..) |r, id| {
-        if (r != null) showState(l, @intCast(id));
-    }
+    for (0..l.rooms.len) |id| m.showState(l, @intCast(id));
     for (&m.seat) |*s| {
         if (!s.live or s.land != l) continue;
         const e = m.entOf(s) orelse continue;
         setPower(e, m.roomOf(s).?.playerOf(e).?, true);
     }
-    if (m.ownerOf(l)) |o| m.shout(o, "GENERATOR RUNNING. PORTALS AND CORE DOOR ARE LIVE", .{});
-    m.joinPortals();
+    if (m.ownerOf(l)) |o| m.shout(o, "GENERATOR RUNNING", .{});
 }
 
-const PortalState = enum(u8) { off, searching, open };
+/// A spent one was used not long ago, but the world on the other side is gone.
+const PortalState = enum(u8) { off, searching, open, used, spent };
 
 /// Makes the fixtures of a room look the way its world is.
-fn showState(l: *Land, id: u16) void {
-    const ring = l.world.rooms[id].ring;
-    for (l.rooms[id].?.ents()) |*e| switch (e.kind) {
+fn showState(m: *const Match, l: *Land, id: u16) void {
+    for ((l.rooms[id] orelse return).ents()) |*e| switch (e.kind) {
         .generator => e.sub = @intFromBool(l.powered),
         .portal => {
-            const state: PortalState = if (l.joins[ring] != null) .open else if (l.powered) .searching else .off;
+            const p = l.portalIn(id) orelse continue;
+            const used = m.now < p.used_until;
+            const state: PortalState = if (p.to != null) (if (used) .used else .open) else if (p.seeks_from != null) .searching else if (used) .spent else .off;
             e.sub = @backingInt(state);
-            e.data = .{ .tally = l.tally[ring] };
+            e.data = .{ .tally = p.tally };
         },
         else => {},
     };
 }
 
-fn isFree(m: *Match, l: *const Land, ring: usize) bool {
-    return l.powered and m.ownerOf(l) != null and l.rooms[l.halls[ring]] != null and l.joins[ring] == null;
-}
-
-fn sharedJoins(a: *const Land, b: *const Land) usize {
-    var n: usize = 0;
-    for (a.joins) |j| n += @intFromBool(j != null and j.?.land == b.id);
-    return n;
-}
-
-/// Pairs free portals, preferring worlds that share the fewest joins already.
-fn joinPortals(m: *Match) void {
-    const lands = m.lands.items;
-    for (lands, 0..) |a, i| for (0..World.ring_count) |ring| {
-        if (!m.isFree(a, ring)) continue;
-        var best: ?*Land = null;
-        for (lands[i + 1 ..]) |b| {
-            if (m.isFree(b, ring) and (best == null or sharedJoins(a, b) < sharedJoins(a, best.?))) best = b;
+/// Opens portals that were switched on, once there is somewhere for them to lead, and lets used ones cool down.
+fn tendPortals(m: *Match) void {
+    for (m.lands.items) |l| for (l.portals()) |*p| {
+        if (p.used_until != 0 and m.now >= p.used_until) {
+            p.used_until = 0;
+            m.showState(l, p.room);
         }
-        const b = best orelse continue;
-        a.joins[ring] = .{ .land = b.id, .room = b.halls[ring] };
-        b.joins[ring] = .{ .land = a.id, .room = a.halls[ring] };
-        for ([_][2]*Land{ .{ a, b }, .{ b, a } }) |pair| {
-            showState(pair[0], pair[0].halls[ring]);
-            m.shout(m.ownerOf(pair[0]).?, "YOUR RING {d} PORTAL NOW JOINS {s}'S WORLD", .{ ring + 1, m.ownerOf(pair[1]).?.name() });
-        }
+        const from = p.seeks_from orelse continue;
+        if (m.now < from or p.to != null) continue;
+        const way = m.findWay(l, p, false) orelse continue;
+        m.link(l, p, way.land, way.portal);
     };
 }
 
-/// Returns whether the player went through.
+const Way = struct { land: *Land, portal: *Portal };
+
+/// A portal in the world of another player who has the fewest hunters after them. Anyone who only just started is left alone,
+/// unless `forced`.
+fn findWay(m: *Match, from: *Land, p: *const Portal, forced: bool) ?Way {
+    const by = m.seatOfId(p.by);
+    const keys = if (by) |s| if (m.entOf(s)) |e| m.roomOf(s).?.playerOf(e).?.abilities else 0 else 0;
+    var best: ?Way = null;
+    var least: usize = std.math.maxInt(usize);
+    for (m.lands.items) |l| {
+        const o = m.ownerOf(l) orelse continue;
+        if (l == from or o == by or o.room == null or (!forced and m.now < l.open_from)) continue;
+        const strain = 100 * m.huntersIn(l) + 10 * from.joinsTo(l.id) + 5 * @as(usize, @intFromBool(o.land != l));
+        // Of equals, not always the first.
+        const cost = strain * 1024 + @as(usize, @intCast(sim.Rng.hash(m.cfg.secret, @intCast(m.now), l.id, 0) % 1024));
+        if (cost >= least) continue;
+        const portal = arrival(l, if (o.land == l) o.room.? else 0, keys) orelse continue;
+        least = cost;
+        best = .{ .land = l, .portal = portal };
+    }
+    return best;
+}
+
+/// The free portal nearest to the right distance from someone's room, from which there is a way to them.
+fn arrival(l: *Land, prey: u16, keys: u32) ?*Portal {
+    var away: [World.max_draft]u16 = undefined;
+    World.hops(l.world.rooms, prey, keys, &away);
+    var best: ?*Portal = null;
+    var least: u16 = std.math.maxInt(u16);
+    for (l.portals()) |*p| {
+        const n = away[p.room];
+        if (p.to != null or n == World.unreached or n < least_doors) continue;
+        const off = @max(n, arrival_doors) - @min(n, arrival_doors);
+        if (off >= least) continue;
+        least = off;
+        best = p;
+    }
+    return best;
+}
+
+/// How many players are in a world that is not theirs.
+fn huntersIn(m: *const Match, l: *const Land) usize {
+    var n: usize = 0;
+    for (&m.seat) |*s| n += @intFromBool(s.live and s.room != null and s.land == l and s.home != l.id);
+    return n;
+}
+
+fn seatOfId(m: *Match, life: u32) ?*Seat {
+    for (&m.seat) |*s| {
+        if (s.live and s.room != null and s.life == life) return s;
+    }
+    return null;
+}
+
+fn link(m: *Match, a: *Land, pa: *Portal, b: *Land, pb: *Portal) void {
+    pa.to = .{ .land = b.id, .room = pb.room };
+    pb.to = .{ .land = a.id, .room = pa.room };
+    for ([_]*Land{ a, b }, [_]*Portal{ pa, pb }) |l, p| {
+        if (p.seeks_from != null) if (m.seatOfId(p.by)) |s| {
+            if (!s.tracker) m.shout(s, "TRACKER ONLINE", .{});
+            s.tracker = true;
+        };
+        p.seeks_from = null;
+        m.showState(l, p.room);
+    }
+}
+
+/// Opens the portal in a player's room at once, to another player's world or else to a new one that nobody owns.
+/// Returns false if there is no portal here. Only for debugging and tests.
+pub fn forcePortal(m: *Match, s: *Seat) !bool {
+    const l = s.land;
+    const p = l.portalIn(s.room orelse return false) orelse return false;
+    if (p.to != null) return true;
+    p.by = s.life;
+    p.seeks_from = m.now;
+    const way: Way = m.findWay(l, p, true) orelse way: {
+        const new = try m.addLand(s);
+        break :way .{ .land = new, .portal = &new.portals()[0] };
+    };
+    m.link(l, p, way.land, way.portal);
+    return true;
+}
+
+/// Switches the portal in a player's room on, or takes them through. Returns whether they went through.
 fn usePortal(m: *Match, s: *Seat) bool {
     const from = s.land;
-    const ring = from.world.rooms[s.room.?].ring;
-    const to = from.joins[ring] orelse {
-        if (from.powered) m.shout(s, "NOTHING ON THE OTHER SIDE YET", .{}) else m.shout(s, "NO POWER. FIND THE GENERATOR ROOM", .{});
+    const p = from.portalIn(s.room.?) orelse return false;
+    const to = p.to orelse {
+        if (p.seeks_from != null) return false;
+        p.seeks_from = m.now + opening_ticks;
+        p.by = s.life;
+        m.showState(from, p.room);
         return false;
     };
     const dest = m.landById(to.land).?;
@@ -783,16 +990,14 @@ fn usePortal(m: *Match, s: *Seat) bool {
     const pos = m.entOf(s).?.pos;
     if (!m.place(s, dest, to.room, null)) return false;
     if (before.players.len > 0) before.emit(.teleport, pos, .zero, 0);
-    for ([_]*Land{ from, dest }) |l| {
-        l.tally[ring] +|= 1;
-        showState(l, l.halls[ring]);
+    for ([_]*Land{ from, dest }, [_]*Portal{ p, dest.portalIn(to.room).? }) |l, side| {
+        side.tally +|= 1;
+        side.used_until = m.now + used_ticks;
+        m.showState(l, side.room);
     }
     const e = m.entOf(s).?;
     e.invuln = 3;
     m.roomOf(s).?.emit(.teleport, e.pos, .zero, 0);
-    if (m.ownerOf(dest)) |o| {
-        if (o != s) m.shout(o, "A PORTAL TALLY IN YOUR WORLD JUST CHANGED", .{});
-    }
     m.prune();
     return true;
 }
@@ -805,22 +1010,20 @@ fn prune(m: *Match) void {
         i -= 1;
         const l = m.lands.items[i];
         if (m.ownerOf(l) != null or m.isWayHome(l)) continue;
-        for (l.joins, 0..) |join_, ring| {
-            const other = m.landById((join_ orelse continue).land) orelse continue;
-            other.joins[ring] = null;
-            if (other.rooms[other.halls[ring]] != null) showState(other, other.halls[ring]);
-            if (m.ownerOf(other)) |o| m.shout(o, "YOUR RING {d} PORTAL LOST ITS OTHER SIDE", .{ring + 1});
+        for (l.portals()) |p| {
+            const to = p.to orelse continue;
+            const other = m.landById(to.land) orelse continue;
+            other.portalIn(to.room).?.to = null;
+            m.showState(other, to.room);
         }
         _ = m.lands.orderedRemove(i);
         m.destroyLand(l);
     }
-    m.joinPortals();
 }
 
 /// Whether some traveller could reach this world through portals.
 fn isWayHome(m: *Match, l: *Land) bool {
-    // Follows joins outwards. Three portals each cannot make this run long, but nor may it run forever.
-    const max_walk = 256;
+    const max_walk = 64;
     var queue: [max_walk]*Land = undefined;
     queue[0] = l;
     var len: usize = 1;
@@ -830,11 +1033,11 @@ fn isWayHome(m: *Match, l: *Land) bool {
         for (&m.seat) |*s| {
             if (s.live and s.room != null and s.land == at and s.home != at.id) return true;
         }
-        for (at.joins) |j| {
-            const next = m.landById((j orelse continue).land) orelse continue;
+        for (at.portals()) |p| {
+            const next = m.landById((p.to orelse continue).land) orelse continue;
+            if (std.mem.findScalar(*Land, queue[0..len], next) != null) continue;
             // Better to keep a world too long than to lose one someone needs.
             if (len == max_walk) return true;
-            if (std.mem.findScalar(*Land, queue[0..len], next) != null) continue;
             queue[len] = next;
             len += 1;
         }
@@ -868,11 +1071,17 @@ fn playerDied(m: *Match, s: *Seat, killer: sim.entity.Ref) void {
     s.stream.send(w.written());
     w.buf[0] = @backingInt(protocol.Message.claimed);
     m.sendAll(w.written());
-    var line: [40]u8 = undefined;
-    m.tools.log.add(std.fmt.bufPrint(&line, "{s} DIED", .{s.name()}) catch unreachable);
+    m.tools.log.add("{s} DIED", .{s.name()});
+    m.score(s, .{ .deaths = 1 });
+    if (m.seatOfLife(killer)) |k| if (k != s) m.score(k, .{ .kills = 1 });
     m.vacate(s);
     s.respawn_in = @max(1, m.cfg.respawn_ticks);
     m.roster_dirty = true;
+}
+
+fn score(m: *Match, s: *const Seat, what: Records.Score) void {
+    const r = if (m.tools.records) |*r| r else return;
+    r.add(&(s.record orelse return), s.name(), what) catch m.tools.log.add("CANNOT KEEP SCORES: {s}", .{r.failure()});
 }
 
 /// The owner of the world the boss died in wins the round.
@@ -884,8 +1093,7 @@ pub fn bossDied(m: *Match, l: *Land) void {
     w.int(u8, m.idOf(s));
     w.text(s.name());
     m.sendAll(w.written());
-    var line: [40]u8 = undefined;
-    m.tools.log.add(std.fmt.bufPrint(&line, "{s} WINS THE ROUND", .{s.name()}) catch unreachable);
+    m.tools.log.add("{s} WINS THE ROUND", .{s.name()});
 }
 
 fn resetRound(m: *Match) void {
@@ -908,10 +1116,17 @@ pub fn run(m: *Match, s: *Seat, number: u16, bytes: [sim.Command.size]u8) void {
     s.lively_until = m.now + rate;
     const e = m.entOf(s) orelse return;
     const r = m.roomOf(s).?;
-    if (bytes[0] != conjure) {
+    if (bytes[0] != conjure and bytes[0] != hatch) {
         if (sim.Command.decode(bytes)) |c| r.run(e, c);
     } else if (!m.cfg.cheats) {
         m.shout(s, "CHEATS ARE OFF ON THIS SERVER", .{});
+    } else if (bytes[0] == hatch) {
+        if (bytes[1] >= sim.defs.count(sim.defs.Species) or e.dead) return;
+        const species: sim.defs.Species = @fromBackingInt(@intCast(bytes[1]));
+        if (species != .unoxcyte) return r.hatch(e, species);
+        // A world only has the one.
+        const p = &s.land.prowler;
+        if (!p.summon(s.land.rooms[p.room], r, s.room.?, e.pos)) m.shout(s, "NO ROOM FOR IT HERE, OR IT IS DEAD IN THIS WORLD", .{});
     } else if (sim.command.isItem(bytes[1], bytes[2]) and !e.dead) {
         r.conjure(e, @fromBackingInt(@intCast(bytes[1])), bytes[2]);
     }
@@ -919,6 +1134,7 @@ pub fn run(m: *Match, s: *Seat, number: u16, bytes: [sim.Command.size]u8) void {
 
 /// The command that asks for an item out of nowhere, by kind and sub id.
 const conjure = 6;
+const hatch = 7;
 
 /// Spreads `hz` updates evenly over each second of ticks.
 fn due(now: u64, hz: u64) bool {
@@ -932,17 +1148,19 @@ pub fn broadcast(m: *Match, addresses: *const [seats]std.Io.net.IpAddress, out: 
         const r = m.firstIn(i) orelse continue;
         m.passNotices(r);
         if (m.now % tile_ticks == 0) m.sendTiles(r);
-        if (due(m.now, radar_hz)) for (&m.seat) |*s| {
-            if (s.live and m.roomOf(s) == r) m.sweep(s, r);
-        };
-        if (due(m.now, if (m.isLively(r)) lively_hz else quiet_hz)) {
-            for (&m.seat, addresses) |*s, a| {
-                if (s.live and m.roomOf(s) == r) m.sendState(r, s, a, out);
-            }
-            r.fx.len = 0;
+        if (due(m.now, radar_hz)) {
+            var all = m.guests(r);
+            while (all.next()) |s| m.sweep(s, r);
         }
-        for (&m.seat) |*s| {
-            if (!s.live or m.roomOf(s) != r) continue;
+        if (due(m.now, if (m.isLively(r)) lively_hz else quiet_hz)) {
+            var all = m.guests(r);
+            while (all.next()) |s| m.sendState(r, s, addresses[m.idOf(s) - 1], out);
+            r.fx.len = 0;
+            r.fired.len = 0;
+            r.volley = @truncate(m.now);
+        }
+        var all = m.guests(r);
+        while (all.next()) |s| {
             const p = r.playerOf(m.entOf(s) orelse continue).?;
             if (!p.bag_changed) continue;
             p.bag_changed = false;
@@ -953,13 +1171,29 @@ pub fn broadcast(m: *Match, addresses: *const [seats]std.Io.net.IpAddress, out: 
     }
 }
 
-/// Tells whoever holds a radar what it finds, if that changed.
+/// Where a player is in a world, or the portal by which they must have left it.
+fn whereabouts(m: *Match, l: *Land, s: *Seat) ?Vec2 {
+    const e = m.entOf(s) orelse return null;
+    const rooms = l.world.rooms;
+    if (s.land == l) return Prowler.worldPos(&rooms[s.room.?], e.pos);
+    for (l.portals()) |p| {
+        if (p.to != null and p.to.?.land == s.land.id) return .init(sim.math.float(rooms[p.room].x) + 0.5, sim.math.float(rooms[p.room].y) + 0.5);
+    }
+    return null;
+}
+
+/// Tells whoever hunts or holds a radar what it finds, if that changed.
 fn sweep(m: *Match, s: *Seat, r: *Room) void {
     const e = m.entOf(s) orelse return;
     const l = s.land;
     const rooms = l.world.rooms;
     var w = m.message(.radar);
     const count = w.reserve();
+    const prey = if (s.tracker and l.id != s.home) m.ownerOf(l) else null;
+    if (prey) |o| if (m.whereabouts(l, o)) |at| {
+        w.blip(m.idOf(o), at);
+        count.* += 1;
+    };
     if (r.playerOf(e).?.bag.holds(.radar)) {
         const p = &l.prowler;
         if (!p.dead and Prowler.within(rooms, s.room.?, p.room, radar_doors)) {
@@ -967,7 +1201,7 @@ fn sweep(m: *Match, s: *Seat, r: *Room) void {
             count.* += 1;
         }
         for (&m.seat) |*o| {
-            if (o == s or !o.live or o.room == null or o.land != l) continue;
+            if (o == s or o == prey or !o.live or o.room == null or o.land != l) continue;
             const other = m.entOf(o) orelse continue;
             if (!Prowler.within(rooms, s.room.?, o.room.?, radar_doors)) continue;
             w.blip(m.idOf(o), Prowler.worldPos(&rooms[o.room.?], other.pos));
@@ -996,8 +1230,8 @@ fn sendTiles(m: *Match, r: *Room) void {
     const changes = r.field.changed();
     if (changes.len == 0) return;
     const some = changes[0..@min(changes.len, max_tile_changes)];
-    for (&m.seat) |*s| {
-        if (!s.live or m.roomOf(s) != r) continue;
+    var all = m.guests(r);
+    while (all.next()) |s| {
         var w = m.message(.tiles);
         w.int(u16, s.serial);
         w.int(u16, @intCast(some.len));
@@ -1035,8 +1269,8 @@ fn sendRoster(m: *Match) void {
 /// Whether anything in the room changes that its players could not work out from their own input.
 fn isLively(m: *Match, r: *Room) bool {
     var players: usize = 0;
-    for (&m.seat) |*s| {
-        if (!s.live or m.roomOf(s) != r) continue;
+    var all = m.guests(r);
+    while (all.next()) |s| {
         players += 1;
         const e = m.entOf(s) orelse continue;
         if (m.now < s.lively_until or e.hp != s.last_hp or r.playerOf(e).?.breath < 1) return true;

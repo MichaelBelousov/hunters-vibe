@@ -52,12 +52,5 @@ public sealed class TileGrid
         return m == Mat.Platform && (y < 0 || y >= H) ? Mat.Empty : m;
     }
 
-    /// Something to stand on without being solid: a platform, or the top rung of a ladder.
-    public bool Rests(int x, int y)
-    {
-        Mat m = MatClamped(x, y);
-        return Mats.Has(m, MatFlags.OneWay) || (m == Mat.Ladder && MatClamped(x, y - 1) != Mat.Ladder);
-    }
-
     public bool Solid(int x, int y) => Mats.Has(At(x, y).Mat, MatFlags.Solid);
 }

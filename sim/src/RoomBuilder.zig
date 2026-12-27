@@ -12,6 +12,7 @@ const reach = @import("reach.zig");
 const World = @import("World.zig");
 const Field = @import("Field.zig");
 const CellSim = @import("CellSim.zig");
+const Trail = @import("Trail.zig");
 const Room = @import("Room.zig");
 const Rng = @import("Rng.zig");
 const Bag = @import("Bag.zig");
@@ -28,18 +29,22 @@ const RoomBuilder = @This();
 pub const cell_w = 64;
 pub const cell_h = 36;
 pub const door_h = 5;
-pub const max_tiles = World.portal_w * cell_w * World.portal_h * cell_h;
+pub const max_tiles = World.max_cells * cell_w * cell_h;
 const floor_row = 27;
 const shaft_l = 29;
 const shaft_r = 34;
 const hub_x = 32;
-const attempts = 6;
-const portal_mid = World.portal_w * cell_w / 2;
+const attempts = 12;
+/// How many of them get any pits, pools or lava, fewer each time.
+const risky = 5;
+/// Clear of the shaft in the middle.
+const portal_x = 17;
 /// Surface row of a storey for each column of a cell, or -1 where it is missing.
 const Storey = [cell_w]i32;
 const missing: Storey = @splat(-1);
 const Ladder = struct { x: i32, y0: i32, y1: i32 };
 const Spot = struct { x: i32, y: i32 };
+const max_ends = 24;
 const Hill = struct { x0: i32, x1: i32 };
 
 fn List(comptime T: type, comptime capacity: usize) type {
@@ -82,6 +87,12 @@ ground: List(Spot, max_tiles),
 air: List(Spot, max_tiles),
 water: List(Spot, max_tiles),
 flood: reach.Flood(max_tiles),
+steps: [max_tiles]u16,
+queue: [max_tiles]u16,
+/// Ends of long ways that lead nowhere, longest first.
+ends: List(Spot, max_ends),
+/// On top of the cliff, if there is one.
+perch: ?Spot,
 
 pub fn create(gpa: std.mem.Allocator) !*RoomBuilder {
     const b = try gpa.create(RoomBuilder);
@@ -89,7 +100,7 @@ pub fn create(gpa: std.mem.Allocator) !*RoomBuilder {
     const empty = try gpa.alloc(grid.Cell, max_tiles);
     defer gpa.free(empty);
     @memset(empty, .{});
-    b.whole = try .init(gpa, World.portal_w * cell_w, World.portal_h * cell_h, empty);
+    b.whole = try .init(gpa, max_tiles / cell_h, cell_h, empty);
     return b;
 }
 
@@ -109,6 +120,7 @@ pub fn options(b: *const RoomBuilder) Room.Options {
         .locks = b.locks.slice(),
         .ring = b.node.ring,
         .hungry = b.hungry,
+        .living = b.alive(),
         .seed = Rng.hash(b.world.seed, b.node.id, 77, 0),
     };
 }
@@ -120,8 +132,9 @@ pub fn build(b: *RoomBuilder, world: *const World, node: *const Node) void {
     for (0..attempts) |i| {
         b.start(i);
         b.run();
-        if (i == attempts - 1 or b.doorsConnected()) break;
+        if (i == attempts - 1 or (b.doorsConnected() and (!b.alive() or b.oozeConnected()))) break;
     }
+    b.blend();
     b.populate();
     for (node.exits()) |e| {
         if (e.secret) setPlug(&b.f, node, e, .dirt);
@@ -138,7 +151,7 @@ fn start(b: *RoomBuilder, attempt: usize) void {
     @memset(b.f.wear, 0);
     @memset(b.f.is_dirty, false);
     b.rng = .init(Rng.hash(b.world.seed, b.node.x, b.node.y, @intCast(attempt)));
-    b.hazard = 1 - math.float(attempt) / (attempts - 1);
+    b.hazard = 1 - math.float(@min(attempt, risky)) / risky;
     b.hub = tilePos(hub_x, floor_row - 1);
     b.path = .empty;
     b.ladders.len = 0;
@@ -147,6 +160,8 @@ fn start(b: *RoomBuilder, attempt: usize) void {
     b.spawns.len = 0;
     b.gates.len = 0;
     b.locks.len = 0;
+    b.ends.len = 0;
+    b.perch = null;
 }
 
 /// Where the feet of something standing on a tile go.
@@ -175,6 +190,17 @@ pub fn setPlug(f: *Field, node: *const Node, e: Exit, m: Mat) void {
     while (y <= door.y) : (y += 1) for ([_]i32{ 0, 1 }) |x| {
         f.setMat(if (e.side == .left) x else f.w - 1 - x, y, m);
     };
+}
+
+/// Whether something oozing gets from any door to any other.
+fn oozeConnected(b: *RoomBuilder) bool {
+    var trail: Trail = .{ .dist = b.steps[0..b.f.cells.len] };
+    for (b.node.exits(), 0..) |e, i| {
+        const door = doorTile(b.node, e);
+        const at = Trail.nearestRoomy(&b.f, Trail.middle(.{ .x = door.x, .y = door.y - 1 }), 3) orelse return false;
+        if (i == 0) trail.update(&b.f, .ooze, 1, Trail.middle(at), 0) else if (trail.distance(&b.f, at) == null) return false;
+    }
+    return true;
 }
 
 /// Whether every door can be walked to from every other, by way of the hub.
@@ -212,17 +238,14 @@ fn hilly(b: *const RoomBuilder) bool {
 }
 
 fn run(b: *RoomBuilder) void {
-    if (b.node.kind == .portal) {
-        b.portalHall();
-        b.stampLadders();
-        b.placeGates();
-        return;
-    }
     if (b.built()) b.carveBase() else if (b.alive()) b.carveVeins() else b.carveCavern();
     b.border();
-    for (0..b.node.ch) |cy| for (0..b.node.cw) |cx| b.storeys(@intCast(cx), @intCast(cy));
+    for (0..b.node.ch) |cy| for (0..b.node.cw) |cx| {
+        if (b.node.cliff != .none and cy == 0 and cx == b.node.cliff_x) b.cliff(@intCast(cx)) else b.storeys(@intCast(cx), @intCast(cy));
+    };
     if (b.node.kind != .normal) b.chamber() else b.decorate();
     b.stampLadders();
+    b.settleFluids();
     b.placeGates();
 }
 
@@ -405,6 +428,51 @@ fn storeys(b: *RoomBuilder, cx: i32, cy: i32) void {
         if (cy + 1 < b.node.ch and normal and !mounded and b.rng.chance(0.7)) b.atrium(ox, oy, floor);
     }
     if (b.built() and normal) b.partitions(ox, oy, &l);
+}
+
+/// Rows of the main floor's level that a player gets up with one means of getting about, and with a jetpack only.
+const leap_rows = 10;
+const flight_rows = 19;
+
+/// A hall with a cliff on one side that leans out over whoever stands below. What lies on top is in sight from there.
+fn cliff(b: *RoomBuilder, cx: i32) void {
+    const ox = cx * cell_w;
+    const flip = b.rng.chance(0.5);
+    const top: i32 = floor_row - @as(i32, if (b.node.cliff == .flight) flight_rows else leap_rows);
+    const roof = @max(3, top - 7);
+    const rock: Mat = if (b.built()) .hull else .rock;
+    b.fill(ox, 2, ox + cell_w - 1, floor_row + 1, rock);
+    var rough: Noise = .init(b.rng.next());
+    const lip = b.rng.between(41, 45);
+    var x: i32 = 4;
+    while (x <= cell_w - 5) : (x += 1) {
+        const under = if (b.built()) roof else roof + math.int(rough.at(math.float(x) / 6, 0) * 3);
+        b.fill(ox + mirror(x, flip), under, ox + mirror(x, flip), if (x < lip) floor_row - 1 else top - 1, .empty);
+    }
+    // No row sticks out further than the one above, so there is nothing to stand on.
+    var face = lip;
+    var y = top + 2;
+    while (y < floor_row) : (y += 1) {
+        if (face < lip + 6 and b.rng.chance(0.45)) face += 1;
+        b.fill(ox + @min(mirror(lip, flip), mirror(face, flip)), y, ox + @max(mirror(lip, flip), mirror(face, flip)), y, .empty);
+    }
+    for ([_]World.Side{ .left, .right }) |s| {
+        const beyond = (s == .right) != flip;
+        if (!b.joined(cx, 0, s)) continue;
+        const from: i32 = if (beyond) lip else 0;
+        const to: i32 = if (beyond) cell_w - 1 else 4;
+        b.fill(ox + @min(mirror(from, flip), mirror(to, flip)), floor_row - door_h, ox + @max(mirror(from, flip), mirror(to, flip)), floor_row - 1, .empty);
+        const edge: i32 = if (s == .left) 0 else cell_w - 1;
+        b.f.setMat(ox + edge, floor_row, .bedrock);
+    }
+    y = 2;
+    while (y <= floor_row) : (y += 1) {
+        x = 0;
+        while (x < cell_w) : (x += 1) b.keepClear(ox + x, y);
+    }
+    if (cx == 0) b.hub = tilePos(hub_x, floor_row - 1);
+    if (b.joined(cx, 0, .down)) b.hatch(ox, 0, floor_row);
+    b.perch = .{ .x = ox + mirror(54, flip), .y = top - 1 };
 }
 
 /// Opens the slab between two stacked cells, leaving the upper floor as a bridge.
@@ -638,6 +706,10 @@ fn chamber(b: *RoomBuilder) void {
     b.fill(8, floor_row, cell_w - 9, floor_row, .hull);
     for ([2]bool{ true, false }) |left| {
         const x: i32 = if (left) 11 else cell_w - 18;
+        if (left and b.node.kind == .portal) {
+            b.portalStand();
+            continue;
+        }
         if (!core) {
             b.fill(x, 20, x + 6, 20, .hull);
             b.ladders.add(.{ .x = if (left) x + 5 else x, .y0 = 20, .y1 = floor_row - 1 });
@@ -667,54 +739,10 @@ fn pool(b: *RoomBuilder, x0: i32, y0: i32, x1: i32, y1: i32, fluid: Fluid) void 
     }
 }
 
-/// One vast dome around the portal: a stepped dais under it, and on both sides galleries at the
-/// upper doors and two tiers of gantry facing it, joined by ladders.
-fn portalHall(b: *RoomBuilder) void {
-    const floor = floor_row + cell_h;
-    const half = 87;
-    const gallery = 45;
-    b.fill(0, 0, b.f.w - 1, b.f.h - 1, if (b.built()) .hull else if (b.alive()) .flesh else .rock);
-    b.fill(0, floor, b.f.w - 1, floor + 1, .hull);
-    b.border();
-    var x: i32 = portal_mid - half;
-    while (x < portal_mid + half) : (x += 1) {
-        const k = (math.float(x) + 0.5 - portal_mid) / half;
-        b.fill(x, floor - math.int(57 * @sqrt(1 - k * k)), x, floor - 1, .empty);
-    }
-    for ([_]i32{ 0, 1, 2 }) |s| b.fill(portal_mid - 24 + s * 6, floor - 1 - s, portal_mid + 23 - s * 6, floor - 1 - s, .hull);
-    for ([2]bool{ true, false }) |left| {
-        b.wing(left, 2, gallery, floor_row - door_h, floor_row - 1, .empty);
-        b.wing(left, 2, gallery, floor_row, floor_row + 1, .hull);
-        b.wing(left, 2, 14, floor - door_h, floor - 1, .empty);
-        b.wing(left, 38, 82, 45, 45, .platform);
-        b.wing(left, 66, 84, 36, 36, .platform);
-        for ([_]Ladder{ .{ .x = 41, .y0 = floor_row, .y1 = 44 }, .{ .x = 71, .y0 = 36, .y1 = 44 }, .{ .x = 59, .y0 = 45, .y1 = floor - 1 } }) |l| {
-            b.ladders.add(.{ .x = if (left) l.x else b.f.w - 2 - l.x, .y0 = l.y0, .y1 = l.y1 });
-        }
-    }
-    for (b.node.exits()) |e| {
-        const ox = (e.cell.x - b.node.x) * cell_w;
-        const oy = (e.cell.y - b.node.y) * cell_h;
-        switch (e.side) {
-            .left, .right => {
-                const wall = if (e.side == .left) 0 else b.f.w - 2;
-                b.fill(wall, oy + floor_row - door_h, wall + 1, oy + floor_row - 1, .empty);
-                b.fill(wall, oy + floor_row, wall + 1, oy + floor_row, .bedrock);
-            },
-            .up => {
-                b.shaft(ox, oy, 0, floor_row - 1);
-                b.ladders.add(.{ .x = ox + hub_x - 1, .y0 = oy, .y1 = oy + floor_row - 1 });
-            },
-            .down => b.hatch(ox, oy, floor_row),
-        }
-    }
-    if (b.node.theme == .fungal) b.skin(.moss, 0.75);
-    if (b.node.theme == .ice) b.skin(.ice, 0.8);
-    b.hub = tilePos(portal_mid - 9, floor - 4);
-}
-
-fn wing(b: *RoomBuilder, left: bool, x0: i32, x1: i32, y0: i32, y1: i32, m: Mat) void {
-    if (left) b.fill(x0, y0, x1, y1, m) else b.fill(b.f.w - 1 - x1, y0, b.f.w - 1 - x0, y1, m);
+/// A dais at the foot of the portal, on the side of the chamber that has no ledge.
+fn portalStand(b: *RoomBuilder) void {
+    b.fill(portal_x - 5, floor_row, portal_x + 5, floor_row, .hull);
+    b.hub = tilePos(portal_x + 1, floor_row - 1);
 }
 
 /// What it takes to go through a door, as a barrier across it.
@@ -816,10 +844,112 @@ fn decorate(b: *RoomBuilder) void {
             b.pits(area, if (b.node.ring == 2) .lava else .water);
         },
     }
-    var cells: CellSim = .{};
-    for (0..240) |i| {
-        if (cells.step(&b.f, &b.rng) == 0 and i >= 4) break;
+}
+
+const max_settling = 4000;
+
+/// Lets everything run to where it stays, so nothing moves when someone first walks in.
+fn settleFluids(b: *RoomBuilder) void {
+    var cells: CellSim = .{ .lava_every = 1 };
+    for (0..max_settling) |_| {
+        const drained = b.drain();
+        if (cells.step(&b.f, &b.rng) == 0 and !drained and !b.dryFilms()) break;
     }
+}
+
+/// Removes lava too shallow to make a pool, which would otherwise coat whole floors. Returns whether there was any.
+fn dryFilms(b: *RoomBuilder) bool {
+    var any = false;
+    for (b.f.cells, 0..) |c, i| {
+        if (c.fluid != .lava or c.level > 2) continue;
+        b.f.setFluid(@intCast(i % @as(usize, @intCast(b.f.w))), @intCast(i / @as(usize, @intCast(b.f.w))), .none, 0);
+        any = true;
+    }
+    return any;
+}
+
+/// Tiles inside a door that stay dry.
+const apron = 6;
+
+/// Takes away what stands in the doors, except water between rooms that both have it. Returns whether there was any.
+fn drain(b: *RoomBuilder) bool {
+    var any = false;
+    for (b.node.exits()) |e| {
+        if (e.secret or e.side == .up) continue;
+        const here = b.node.theme;
+        const there = b.world.rooms[e.neighbor].theme;
+        const shared = if (e.side.isWall()) here.hasPuddles() and there.hasPuddles() else here == .flooded and there == .flooded;
+        const door = doorTile(b.node, e);
+        const x0, const x1, const y0, const y1 = switch (e.side) {
+            .left => .{ 0, apron - 1, door.y - door_h, door.y },
+            .right => .{ b.f.w - apron, b.f.w - 1, door.y - door_h, door.y },
+            .up, .down => .{ door.x - 2, door.x + 3, b.f.h - 3, b.f.h - 1 },
+        };
+        var y = y0;
+        while (y <= y1) : (y += 1) {
+            var x = x0;
+            while (x <= x1) : (x += 1) {
+                const fluid = b.f.at(x, y).fluid;
+                if (fluid == .none or (fluid == .water and shared)) continue;
+                b.f.setFluid(x, y, .none, 0);
+                any = true;
+            }
+        }
+    }
+    return any;
+}
+
+/// How far into a room its neighbour shows.
+const blend_reach = 18;
+
+/// Mixes what a neighbouring room is made of into the walls around the door to it: half and half in the doorway, and less
+/// further in.
+fn blend(b: *RoomBuilder) void {
+    for (b.node.exits()) |e| {
+        const there = b.world.rooms[e.neighbor].theme;
+        if (e.secret or there == b.node.theme) continue;
+        const door = doorTile(b.node, e);
+        const cx, const cy = switch (e.side) {
+            .left => .{ 0, door.y - 2 },
+            .right => .{ b.f.w - 1, door.y - 2 },
+            .up => .{ door.x, 0 },
+            .down => .{ door.x, b.f.h - 1 },
+        };
+        var patches: Noise = .init(b.rng.next());
+        var y = cy - blend_reach;
+        while (y <= cy + blend_reach) : (y += 1) {
+            var x = cx - blend_reach;
+            while (x <= cx + blend_reach) : (x += 1) {
+                if (b.onEdge(x, y)) continue;
+                switch (b.f.at(x, y).mat) {
+                    .rock, .dirt, .hull, .ice, .obsidian, .moss, .flesh => {},
+                    else => continue,
+                }
+                const away = Vec2.init(math.float(x - cx), math.float(y - cy)).len() / blend_reach;
+                if (patches.at(math.float(x) / 3, math.float(y) / 3) >= 0.55 * (1 - away) or b.holdsLava(x, y)) continue;
+                b.f.setMat(x, y, switch (there) {
+                    .cavern => .rock,
+                    .fungal, .flooded => if (b.isExposed(x, y)) .moss else .dirt,
+                    .ice => .ice,
+                    .magma => .obsidian,
+                    .base => .hull,
+                    .unox_vein => .flesh,
+                });
+            }
+        }
+    }
+}
+
+/// Moss or ice there would give way.
+fn holdsLava(b: *const RoomBuilder, x: i32, y: i32) bool {
+    for ([_][2]i32{ .{ 0, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ 0, 1 } }) |d| {
+        if (b.f.at(x + d[0], y + d[1]).fluid == .lava) return true;
+    }
+    return false;
+}
+
+fn isExposed(b: *const RoomBuilder, x: i32, y: i32) bool {
+    return !b.f.solid(x, y - 1) or !b.f.solid(x, y + 1) or !b.f.solid(x - 1, y) or !b.f.solid(x + 1, y);
 }
 
 fn blobs(b: *RoomBuilder, m: Mat, n: i32, radius: i32) void {
@@ -853,8 +983,7 @@ fn skin(b: *RoomBuilder, m: Mat, density: f32) void {
         while (x < b.f.w - 1) : (x += 1) {
             const was = b.f.at(x, y).mat;
             if (was != .rock and was != .dirt) continue;
-            const exposed = !b.f.solid(x, y - 1) or !b.f.solid(x, y + 1) or !b.f.solid(x - 1, y) or !b.f.solid(x + 1, y);
-            if (exposed and patches.at(math.float(x) / 6, math.float(y) / 6) < density) b.hits.set(b.f.index(x, y));
+            if (b.isExposed(x, y) and patches.at(math.float(x) / 6, math.float(y) / 6) < density) b.hits.set(b.f.index(x, y));
         }
     }
     var hits = b.hits.iterator(.{});
@@ -976,14 +1105,18 @@ fn populate(b: *RoomBuilder) void {
     const low = floor_row - 1;
     switch (b.node.kind) {
         .portal => {
-            const foot = floor_row + cell_h - 1;
-            b.spawns.add(.{ .kind = .portal, .pos = .init(portal_mid * grid.tile, 60 * grid.tile) });
-            b.put(.terminal, 0, portal_mid + 32, foot);
-            for ([_][2]i32{ .{ 26, 49 }, .{ 62, 30 } }) |at| for ([_]i32{ -1, 1 }) |s| b.put(.lamp, 0, portal_mid + s * at[0], at[1]);
+            b.put(.portal, 0, portal_x, low);
+            b.put(.crate, 0, 49, 19);
+            b.putLamps(&.{42});
+        },
+        .gate => {
+            b.put(.terminal, 0, 44, low);
+            b.putLamps(&.{ 14, 32, 49 });
             if (b.node.id != 0) return;
-            b.putWeapon(defs.loot.starter(&b.rng), portal_mid - 32, foot);
-            b.put(.crate, 0, portal_mid - 40, foot);
-            b.put(.crate, 0, portal_mid + 42, foot);
+            b.putWeapon(defs.loot.starter(&b.rng), 14, 19);
+            b.putWeapon(.scanner, 21, low);
+            b.put(.crate, 0, 49, 19);
+            b.put(.crate, 0, 51, low);
         },
         .vault => {
             b.putPrize(14, 19);
@@ -1024,15 +1157,15 @@ fn populate(b: *RoomBuilder) void {
 const Odds = struct { s: defs.Species, weight: f32 };
 
 /// Who lives here, and how common they are.
-fn wildlife(b: *const RoomBuilder) [4]Odds {
+fn wildlife(b: *const RoomBuilder) [5]Odds {
     return switch (b.node.theme) {
-        .cavern => .{ .{ .s = .skitter, .weight = 4 }, .{ .s = .bulwark, .weight = 1.5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .mosshorn, .weight = 2 } },
-        .fungal => .{ .{ .s = .mosshorn, .weight = 4 }, .{ .s = .skitter, .weight = 3 }, .{ .s = .volt_jelly, .weight = 2 }, .{ .s = .burrower, .weight = 1 } },
-        .flooded => .{ .{ .s = .volt_jelly, .weight = 4 }, .{ .s = .skitter, .weight = 2 }, .{ .s = .bulwark, .weight = 2 }, nobody },
-        .ice => .{ .{ .s = .rimewing, .weight = 4 }, .{ .s = .bulwark, .weight = 1.5 }, .{ .s = .stalker, .weight = 1.5 }, .{ .s = .mosshorn, .weight = 1 } },
-        .magma => .{ .{ .s = .emberback, .weight = 4 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .stalker, .weight = 2 }, nobody },
-        .unox_vein => .{ .{ .s = .phage, .weight = 5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .skitter, .weight = 1.5 }, nobody },
-        .base => .{ .{ .s = .sentry, .weight = 5 }, .{ .s = .skitter, .weight = 1 }, .{ .s = .stalker, .weight = 0.4 + math.float(b.node.ring) }, nobody },
+        .cavern => .{ .{ .s = .skitter, .weight = 4 }, .{ .s = .bulwark, .weight = 1.5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .mosshorn, .weight = 2 }, .{ .s = .shardback, .weight = 1.8 } },
+        .fungal => .{ .{ .s = .mosshorn, .weight = 4 }, .{ .s = .skitter, .weight = 3 }, .{ .s = .volt_jelly, .weight = 2 }, .{ .s = .burrower, .weight = 1 }, nobody },
+        .flooded => .{ .{ .s = .volt_jelly, .weight = 4 }, .{ .s = .skitter, .weight = 2 }, .{ .s = .bulwark, .weight = 2 }, nobody, nobody },
+        .ice => .{ .{ .s = .rimewing, .weight = 4 }, .{ .s = .bulwark, .weight = 1.5 }, .{ .s = .stalker, .weight = 1.5 }, .{ .s = .mosshorn, .weight = 1 }, .{ .s = .shardback, .weight = 2 } },
+        .magma => .{ .{ .s = .emberback, .weight = 4 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .stalker, .weight = 2 }, nobody, nobody },
+        .unox_vein => .{ .{ .s = .phage, .weight = 5 }, .{ .s = .burrower, .weight = 2 }, .{ .s = .skitter, .weight = 1.5 }, nobody, nobody },
+        .base => .{ .{ .s = .sentry, .weight = 5 }, .{ .s = .skitter, .weight = 1 }, .{ .s = .stalker, .weight = 0.4 + math.float(b.node.ring) }, nobody, nobody },
     };
 }
 
@@ -1053,7 +1186,7 @@ fn getAlong(here: std.EnumSet(defs.Species), s: defs.Species) bool {
 
 const nobody: Odds = .{ .s = .skitter, .weight = 0 };
 
-fn pickSpecies(b: *RoomBuilder, table: [4]Odds) defs.Species {
+fn pickSpecies(b: *RoomBuilder, table: [5]Odds) defs.Species {
     var total: f64 = 0;
     for (table) |o| total += o.weight;
     var r = b.rng.range(0, @floatCast(total));
@@ -1067,10 +1200,180 @@ fn pickSpecies(b: *RoomBuilder, table: [4]Odds) defs.Species {
     return last;
 }
 
+/// Somewhere with room for its whole body and to turn around, if there is any.
+fn lair(b: *RoomBuilder, s: defs.Species, spots: []const Spot) Spot {
+    const i = s.info();
+    const wide: i32 = @intFromFloat(@ceil(i.half_w / grid.tile + 0.5));
+    const high: i32 = @intFromFloat(@ceil(2 * i.half_h / grid.tile));
+    for (0..lair_tries) |_| {
+        const p = b.rng.pick(Spot, spots);
+        if (b.solidTiles(p.x - wide, p.y - high + 1, p.x + wide, p.y) > 0) continue;
+        if (!i.flies and b.solidTiles(p.x - wide, p.y + 1, p.x + wide, p.y + 1) <= wide) continue;
+        return p;
+    }
+    return b.rng.pick(Spot, spots);
+}
+
+const lair_tries = 30;
+
+fn solidTiles(b: *const RoomBuilder, x0: i32, y0: i32, x1: i32, y1: i32) i32 {
+    var n: i32 = 0;
+    var y = y0;
+    while (y <= y1) : (y += 1) {
+        var x = x0;
+        while (x <= x1) : (x += 1) n += @intFromBool(b.f.solid(x, y));
+    }
+    return n;
+}
+
+/// How many tiles off the ways between doors a place has to be to count as a dead end, and how far apart two are.
+const end_length = 13;
+const end_spacing = 16;
+
+/// Finds where the ways through a room lead nowhere. Goes over what the flood has reached.
+fn findEnds(b: *RoomBuilder) void {
+    const exits = b.node.exits();
+    const first = doorTile(b.node, exits[0]);
+    b.hits = .empty;
+    b.hits.set(b.f.index(first.x, first.y));
+    b.measure();
+    const hub: Tile = .{ .x = grid.truncTile(b.hub.x), .y = grid.truncTile(b.hub.y) - 1 };
+    var goals: List(Tile, World.max_exits + 1) = .{};
+    if (exits.len == 1) goals.add(hub);
+    for (exits[1..]) |e| goals.add(doorTile(b.node, e));
+    b.hits = .empty;
+    b.hits.set(b.f.index(first.x, first.y));
+    for (goals.slice()) |g| {
+        var at = g;
+        for (0..max_tiles) |_| {
+            const i = b.f.index(at.x, at.y);
+            if (b.steps[i] == far) break;
+            b.hits.set(i);
+            if (b.steps[i] == 0) break;
+            at = for (around) |d| {
+                const n: Tile = .{ .x = at.x + d[0], .y = at.y + d[1] };
+                if (b.f.contains(n.x, n.y) and b.steps[b.f.index(n.x, n.y)] < b.steps[i]) break n;
+            } else break;
+        }
+    }
+    b.measure();
+    for (0..max_ends) |_| {
+        var best: ?Spot = null;
+        var most: u16 = end_length;
+        for (b.ground.slice()) |s| {
+            const d = b.steps[b.f.index(s.x, s.y)];
+            if (d == far or d <= most) continue;
+            const taken = for (b.ends.slice()) |o| {
+                if (@abs(s.x - o.x) + 2 * @abs(s.y - o.y) < end_spacing) break true;
+            } else false;
+            if (taken) continue;
+            most = d;
+            best = s;
+        }
+        b.ends.add(best orelse break);
+    }
+}
+
+const far = std.math.maxInt(u16);
+const around = [8][2]i32{ .{ 0, 1 }, .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ -1, 1 }, .{ 1, 1 }, .{ -1, -1 }, .{ 1, -1 } };
+
+/// Counts the steps from the tiles in `hits` to everything that was reached.
+fn measure(b: *RoomBuilder) void {
+    @memset(b.steps[0..b.f.cells.len], far);
+    var tail: usize = 0;
+    var from = b.hits.iterator(.{});
+    while (from.next()) |i| {
+        b.steps[i] = 0;
+        b.queue[tail] = @intCast(i);
+        tail += 1;
+    }
+    var head: usize = 0;
+    while (head < tail) : (head += 1) {
+        const i: i32 = b.queue[head];
+        const x = @mod(i, b.f.w);
+        const y = @divTrunc(i, b.f.w);
+        for (around) |d| {
+            if (!b.f.contains(x + d[0], y + d[1]) or !b.flood.reaches(x + d[0], y + d[1])) continue;
+            const n = b.f.index(x + d[0], y + d[1]);
+            if (b.steps[n] != far) continue;
+            b.steps[n] = b.steps[@intCast(i)] + 1;
+            b.queue[tail] = n;
+            tail += 1;
+        }
+    }
+}
+
+/// The next dead end that has nothing yet, or anywhere at all once they all have something.
+fn nextEnd(b: *RoomBuilder, used: *usize) Spot {
+    if (used.* >= b.ends.len) return b.rng.pick(Spot, b.ground.slice());
+    defer used.* += 1;
+    return b.ends.buf[used.*];
+}
+
+/// Tiles of loose dirt in front of a hiding place, and of room behind that.
+const nook_door = 2;
+const nook_room = 4;
+
+/// Hollows out the wall next to a place, behind something that breaks. Returns false if there is no wall thick enough.
+fn hideNook(b: *RoomBuilder, at: Spot) bool {
+    for ([_]i32{ -1, 1 }) |dir| {
+        const reach_ = for (0..6) |k| {
+            const x = at.x + dir * @as(i32, @intCast(k));
+            if (b.f.solid(x, at.y) and b.f.solid(x, at.y - 1) and b.f.solid(x, at.y - 2)) break x;
+        } else continue;
+        const end = reach_ + dir * (nook_door + nook_room);
+        if (@min(reach_, end) < 2 or @max(reach_, end) > b.f.w - 3 or at.y - 3 < 1 or at.y + 1 > b.f.h - 2) continue;
+        if (b.solidTiles(@min(reach_, end), at.y - 3, @max(reach_, end), at.y + 1) < 5 * (nook_door + nook_room + 1)) continue;
+        const inner = reach_ + dir * nook_door;
+        b.fill(@min(reach_, inner), at.y - 2, @max(reach_, inner), at.y, .dirt);
+        b.fill(@min(inner, end - dir), at.y - 2, @max(inner, end - dir), at.y, .empty);
+        b.put(.crate, 0, inner + dir, at.y);
+        if (b.rng.chance(0.5)) b.put(.medkit, 0, inner + 2 * dir, at.y) else b.putModule(inner + 2 * dir, at.y);
+        return true;
+    }
+    return false;
+}
+
+/// Puts something at the end of every way that would otherwise lead nowhere.
+fn rewardEnds(b: *RoomBuilder, used: usize, here: *std.EnumSet(defs.Species)) void {
+    for (b.ends.buf[@min(used, b.ends.len)..b.ends.len]) |p| {
+        const roll = b.rng.float();
+        if (roll < 0.3 and b.hideNook(p)) continue;
+        if (roll < 0.6) {
+            const s = b.pickSpecies(b.wildlife());
+            if (!s.info().flies and getAlong(here.*, s)) {
+                here.insert(s);
+                const near = b.nearby(p);
+                const den = b.lair(s, near);
+                b.putBeast(s, den.x, den.y, b.rng.chance(0.2));
+                // Whoever lives there has been collecting.
+                b.put(.crate, 0, p.x, p.y);
+                continue;
+            }
+        }
+        if (roll > 0.92) b.putModule(p.x, p.y) else if (roll > 0.84) b.put(.medkit, 0, p.x, p.y) else b.put(.crate, 0, p.x, p.y);
+    }
+}
+
+/// The run of ground that a place is part of, as listed.
+fn nearby(b: *RoomBuilder, p: Spot) []const Spot {
+    const all = b.ground.slice();
+    const at = for (all, 0..) |s, i| {
+        if (s.x == p.x and s.y == p.y) break i;
+    } else return all;
+    var from = at;
+    while (from > 0 and at - from < 8 and all[from - 1].y == p.y) from -= 1;
+    var to = at + 1;
+    while (to < all.len and to - at < 8 and all[to].y == p.y) to += 1;
+    return all[from..to];
+}
+
 fn populateNormal(b: *RoomBuilder) void {
     const area = @as(i32, b.node.cw) * b.node.ch;
     const ring = b.node.ring;
     b.findSpots();
+    b.findEnds();
+    var used: usize = 0;
     const ground = b.ground.slice();
     const air = if (b.air.len > 0) b.air.slice() else ground;
 
@@ -1088,7 +1391,7 @@ fn populateNormal(b: *RoomBuilder) void {
             if (feud or getAlong(here, s)) break s;
         } else continue;
         here.insert(s);
-        const spot = b.rng.pick(Spot, if (s.info().flies) air else ground);
+        const spot = b.lair(s, if (s.info().flies) air else ground);
         const pack = s.pack();
         for (0..@intCast(b.rng.between(pack[0], pack[1] + 1))) |_| b.putBeast(s, spot.x, spot.y, b.rng.chance(0.04 * math.float(ring)));
     }
@@ -1109,8 +1412,24 @@ fn populateNormal(b: *RoomBuilder) void {
         const flora = if (b.rng.chance(0.72)) @backingInt(native) else b.rng.below(defs.count(defs.Flora));
         b.put(.flora, @intCast(flora), p.x, p.y);
     }
+    if (b.perch) |p| {
+        b.putPart(p.x, p.y);
+        b.put(.lamp, 0, p.x, p.y - 2);
+    } else if (b.node.prize != .none or b.node.part != null) {
+        const p = b.nextEnd(&used);
+        b.putPrize(p.x, p.y);
+        b.putPart(p.x, p.y);
+    }
+    if (b.node.armed) {
+        const p = b.nextEnd(&used);
+        b.putWeapon(defs.loot.roll(&b.rng, ring), p.x, p.y);
+    }
+    if (b.rng.chance(0.3)) {
+        const p = b.nextEnd(&used);
+        b.putModule(p.x, p.y);
+    }
     for (0..@intCast(@as(i32, if (b.built()) 3 else 1) * area)) |_| {
-        const p = b.rng.pick(Spot, ground);
+        const p = b.nextEnd(&used);
         b.put(.crate, 0, p.x, p.y);
     }
     for (0..@intCast(@as(i32, if (b.built()) 5 else 1) * area)) |_| {
@@ -1121,23 +1440,11 @@ fn populateNormal(b: *RoomBuilder) void {
         }
         b.put(.lamp, 0, p.x, p.y);
     }
-    if (b.node.prize != .none or b.node.part != null) {
-        const p = b.rng.pick(Spot, ground);
-        b.putPrize(p.x, p.y);
-        b.putPart(p.x, p.y);
-    }
-    if (b.node.armed) {
-        const p = b.rng.pick(Spot, ground);
-        b.putWeapon(defs.loot.roll(&b.rng, ring), p.x, p.y);
-    }
-    if (b.rng.chance(0.3)) {
-        const p = b.rng.pick(Spot, ground);
-        b.putModule(p.x, p.y);
-    }
     if (b.built() and b.rng.chance(0.6)) {
         const p = b.rng.pick(Spot, ground);
         b.put(.terminal, 0, p.x, p.y);
     }
+    b.rewardEnds(used, &here);
     if (b.built() and b.rng.chance(lockdown_chance)) b.rigLockdown();
 }
 

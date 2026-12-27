@@ -10,13 +10,13 @@ public partial class ClientNode : Node
 {
     const float DialTimeout = 6;
     readonly string _host, _name;
+    readonly byte[]? _secret;
     readonly int _port;
     CanvasLayer _ui = null!;
     CanvasLayer _top = null!;
-    Control? _panel;
+    GameMenu? _menu;
     CheatConsole? _console;
     DebugHud? _debug;
-    string _panelName = "";
     float _dialing;
 
     /// Null if the server's address could not be found.
@@ -25,16 +25,18 @@ public partial class ClientNode : Node
     public WorldView View { get; private set; } = null!;
     public Hud Hud { get; private set; } = null!;
     public Sounds Sounds { get; private set; } = null!;
-    public string PanelName => _panelName;
-    public bool Paused => _panelName is "menu" or "controls";
+    /// The open tab of the menu, or empty.
+    public string PanelName => _menu?.Tab ?? "";
+    public bool Paused => _menu != null;
     public bool ConsoleOpen => _console != null;
     public DebugHud? Debug => _debug;
     /// The server, if it runs in this game. Only for cheats.
     public LocalServer? Hosted { get; set; }
     public event Action<string>? Left;
 
-    public ClientNode(string host, int port, string name)
+    public ClientNode(string host, int port, string name, byte[]? secret = null)
     {
+        _secret = secret;
         _host = host;
         _port = port;
         _name = name;
@@ -57,7 +59,7 @@ public partial class ClientNode : Node
             SetProcess(false);
             return;
         }
-        Game = new GameClient(link, _name);
+        Game = new GameClient(link, _name, _secret);
         View = new WorldView(Game);
         Hud = new Hud(Game, View);
         Sounds = new Sounds(Game, View);
@@ -70,14 +72,14 @@ public partial class ClientNode : Node
         _top = new CanvasLayer { Layer = 2 };
         AddChild(_top);
         Input_.UiPressed += OnUi;
-        Input_.Scrolled += dir => { if (_panel == null && Game.Alive) Game.ScrollLayout(dir); };
+        Input_.Scrolled += dir => { if (_menu == null && Game.Alive) Game.ScrollLayout(dir); };
     }
 
     public override void _PhysicsProcess(double delta)
     {
         Vector2 d = (Paused ? View.Mouse : Input_.Mouse) + View.CameraOrigin - View.SelfPos;
         Btn b = Input_.Take();
-        Game.Tick(_panel == null && _console == null ? b : Btn.None, d.Angle());
+        Game.Tick(_menu == null && _console == null ? b : Btn.None, d.Angle());
         if (Game.Link == LinkState.Connecting && (_dialing += (float)delta) > DialTimeout) Leave("NO ANSWER FROM SERVER");
         else if (Game.Link is LinkState.Lost or LinkState.Refused) Leave(Game.LinkError);
     }
@@ -97,19 +99,18 @@ public partial class ClientNode : Node
         {
             case "map": Hud.BigMap = !Hud.BigMap; break;
             case "inventory":
-                if (_panelName == "inventory") ClosePanel();
-                else OpenInventory();
+                if (PanelName == "inventory") CloseMenu();
+                else OpenMenu("inventory");
                 break;
             case var a when a.StartsWith("layout_"):
-                if (Game.Alive && !Paused) Game.SelectLayout(a[^1] - '1');
+                if (Game.Alive && PanelName is "" or "inventory") Game.SelectLayout(a[^1] - '1');
                 break;
             case "console" when OS.IsDebugBuild(): ToggleConsole(); break;
             case "menu":
                 if (_console != null) ToggleConsole();
                 else if (Hud.BigMap) Hud.BigMap = false;
-                else if (_panelName == "controls") OpenMenu();
-                else if (_panel != null) ClosePanel();
-                else OpenMenu();
+                else if (_menu != null) CloseMenu();
+                else OpenMenu("settings");
                 break;
         }
     }
@@ -146,7 +147,16 @@ public partial class ClientNode : Node
                     return "";
                 }
                 return "NO ROOM FOR IT HERE, OR IT IS DEAD IN THIS WORLD";
-            case "/help": return "/debug  SHOW OR HIDE THE ITEM SPAWN LIST    /meatballs  BRING IT HERE";
+            case "/opensesame":
+                if (Hosted == null) return "ONLY WORKS IN A GAME YOU HOST";
+                if (!Game.Alive) return "NOT NOW";
+                switch (Hosted.OpenPortal(Game.Slot))
+                {
+                    case 1: ToggleConsole(); return "";
+                    case 0: return "NO PORTAL IN THIS ROOM";
+                    default: return "COULD NOT OPEN IT";
+                }
+            case "/help": return "/debug  SHOW OR HIDE THE SPAWN LIST\n/meatballs  BRING IT HERE\n/opensesame  OPEN THE PORTAL IN THIS ROOM";
             default: return "UNKNOWN COMMAND. TRY /help";
         }
     }
@@ -170,56 +180,30 @@ public partial class ClientNode : Node
         Left?.Invoke(why);
     }
 
-    public void ClosePanel()
+    public void CloseMenu()
     {
-        if (_panelName == "inventory") Sounds.Play(this, "close");
-        _panel?.QueueFree();
-        _panel = null;
-        _panelName = "";
+        if (_menu == null) return;
+        Sounds.Play(this, "close");
+        _menu.QueueFree();
+        _menu = null;
         ShowCursor(false);
     }
 
-    VBoxContainer Open(string name, float width)
+    void OpenMenu(string tab)
     {
-        _panel?.QueueFree();
-        var (root, col) = Ui.Panel(width);
-        _panel = root;
-        _panelName = name;
-        _ui.AddChild(root);
-        Input_.Clear();
-        return col;
+        if (_menu == null)
+        {
+            Sounds.Play(this, "open");
+            _menu = new GameMenu(Game, CloseMenu, () => Leave(""));
+            _ui.AddChild(_menu);
+            Input_.Clear();
+            ShowCursor(true);
+        }
+        _menu.Show(tab);
     }
 
-    void OpenMenu()
-    {
-        VBoxContainer c = Open("menu", 150);
-        ShowCursor(true);
-        c.AddChild(Ui.Label("PAUSED (THE WORLD IS NOT)", Ui.Gold));
-        c.AddChild(Ui.Button("RESUME", ClosePanel));
-        c.AddChild(Ui.Button("CONTROLS", OpenControls));
-        c.AddChild(Volume.Button());
-        c.AddChild(Ui.Button("LEAVE", () => Leave("")));
-    }
-
-    void OpenControls()
-    {
-        Open("controls", 0).AddChild(new ControlsPanel(OpenMenu));
-        ShowCursor(true);
-    }
-
-    /// The crosshair stays where the player was aiming while paused, so the menus need the real cursor.
+    /// The crosshair stays where the player was aiming while the menu is open, so it needs the real cursor.
     static void ShowCursor(bool on) => Input.MouseMode = on ? Input.MouseModeEnum.Visible : Input.MouseModeEnum.Hidden;
-
-    void OpenInventory()
-    {
-        _panel?.QueueFree();
-        Sounds.Play(this, "open");
-        _panel = new InventoryPanel(Game);
-        _panelName = "inventory";
-        ShowCursor(false);
-        _ui.AddChild(_panel);
-        Input_.Clear();
-    }
 
     public override void _ExitTree() => Game?.Close();
 }

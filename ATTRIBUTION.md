@@ -2,6 +2,10 @@
 
 Everything in this game that somebody else made, with its license. Add a row here with every file that is added.
 
+## Code
+
+[SQLite](https://sqlite.org) 3.55.0, which keeps the players' records, is in the public domain. `zig build` downloads it.
+
 ## Sounds
 
 All sounds in `sounds/` are [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) (public domain), which asks for no credit.

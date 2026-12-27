@@ -3,6 +3,7 @@ const std = @import("std");
 const sim = @import("sim");
 const Client = @import("Client.zig");
 const Stats = @import("Stats.zig");
+const sockets = @import("sockets.zig");
 const linux = std.os.linux;
 
 const Worker = @This();
@@ -38,22 +39,7 @@ pub const Action = union(enum) {
 };
 
 pub fn init(io: std.Io, clients: []Client) !Worker {
-    const epoll = try check(linux.epoll_create1(linux.EPOLL.CLOEXEC));
-    for (clients, 0..) |*c, i| {
-        var event: linux.epoll_event = .{ .events = linux.EPOLL.IN, .data = .{ .u64 = i } };
-        _ = try check(linux.epoll_ctl(@intCast(epoll), linux.EPOLL.CTL_ADD, c.fd, &event));
-    }
-    return .{ .io = io, .epoll = @intCast(epoll), .clients = clients };
-}
-
-pub fn check(result: usize) !usize {
-    return switch (linux.errno(result)) {
-        .SUCCESS => result,
-        else => |e| {
-            std.log.err("system call failed: {t}", .{e});
-            return error.SystemCallFailed;
-        },
-    };
+    return .{ .io = io, .epoll = try sockets.watch(clients), .clients = clients };
 }
 
 pub fn give(w: *Worker, action: Action) void {

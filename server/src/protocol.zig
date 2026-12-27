@@ -3,7 +3,7 @@
 const std = @import("std");
 const sim = @import("sim");
 
-pub const version = 16;
+pub const version = 18;
 /// Fits any path without fragmentation.
 pub const max_packet = 1200;
 pub const max_inputs = 16;
@@ -20,6 +20,8 @@ pub const Tell = enum(u8) { challenge, welcome, refused, state, stream };
 pub const Message = enum(u8) { new_run, room, tiles, bag, map, marker, roster, text, notice, claimed, died, victory, radar };
 pub const Refusal = enum(u8) { version, full };
 
+/// What a client proves who it is with, or zeros.
+pub const token_size = 16;
 /// Hellos are padded to this, so a forged one never makes the server send more than it received.
 pub const hello_size = 48;
 
@@ -163,7 +165,7 @@ pub const Writer = struct {
     }
 };
 
-fn tileBits(c: sim.Cell) u16 {
+pub fn tileBits(c: sim.Cell) u16 {
     return @backingInt(c.mat) | @as(u16, @intFromBool(c.fire > 0)) << 7 | @as(u16, @backingInt(c.fluid)) << 12 | @as(u16, c.level) << 8;
 }
 

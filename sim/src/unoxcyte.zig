@@ -1,6 +1,7 @@
 //! The unoxcyte: a body of living liquid as big as a corridor. It has no fixed shape, so instead of colliding with walls it
-//! flows along a trail of places with room for it, and its box takes the shape of whatever space is there. It draws
-//! players in with a mouth that forms on the nearest side and holds on until they have fought their way out.
+//! flows along a trail of places with room for it, and its box takes the shape of whatever space is there. Among its own
+//! flesh it now and then leaves the floor to crawl over the wall behind, wherever it likes. A mouth forms on the side
+//! where it touches a player and holds on until they have fought their way out.
 const std = @import("std");
 const grid = @import("grid.zig");
 const math = @import("math.zig");
@@ -19,6 +20,10 @@ const dt = Room.dt;
 const tile: f32 = grid.tile;
 
 pub const speed: f32 = 58;
+const crawl_speed: f32 = 44;
+/// Seconds between changes from floor to wall and back.
+const shift_least = 30;
+const shift_most = 120;
 const fall_speed: f32 = 170;
 /// Half of what its box covers, which stays about the same however it is squeezed.
 const bulk: f32 = 1050;
@@ -30,8 +35,8 @@ const trail_ticks = 15;
 /// Steps from the players at which it is found.
 const hiding_distance = 40;
 /// Pixels between its surface and a player when a mouth forms, and as far as that pulls.
-const mouth_range = 60;
-const pull_range = 84;
+const mouth_range = 10;
+const pull_range = 18;
 const pull_speed: f32 = 85;
 const windup = 0.6;
 const pull_time = 1.3;
@@ -48,6 +53,7 @@ pub fn think(r: *Room, e: *Ent) void {
     c.t -= dt;
     c.hit_cool = @max(0, c.hit_cool - dt);
     const from = e.pos;
+    shift(r, c);
     if (e.stun > 0) {
         letGo(r, e);
         rest(c, 0.3);
@@ -57,6 +63,22 @@ pub fn think(r: *Room, e: *Ent) void {
     }
     takeShape(r, e);
     e.vel = e.pos.sub(from).scale(1 / dt);
+}
+
+/// Takes to the wall or back to the floor when it is time for that.
+fn shift(r: *Room, c: *Creature) void {
+    if (!r.living) {
+        c.crawling = false;
+        return;
+    }
+    c.shift -= dt;
+    if (c.shift <= 0) turn(r, c, !c.crawling);
+}
+
+fn turn(r: *Room, c: *Creature, crawling: bool) void {
+    c.crawling = crawling;
+    c.shift = r.rng.range(shift_least, shift_most);
+    r.trails[@backingInt(Trail.Gait.ooze)].until = 0;
 }
 
 fn rest(c: *Creature, seconds: f32) void {
@@ -191,21 +213,24 @@ fn flow(r: *Room, e: *Ent) void {
         if (Trail.nearestRoomy(f, c.home, 12)) |near| approach(&c.home, Trail.middle(near), speed * 2 * dt);
         return;
     }
-    const held = Trail.clings(f, here.x, here.y);
+    const held = c.crawling or Trail.clings(f, here.x, here.y);
     const goal: ?Vec2 = c.away orelse if (r.resolve(c.target)) |prey| prey.pos else null;
-    const next = (if (goal) |at| ahead(r, e, here, at) else null) orelse
-        if (!held and Trail.roomy(f, here.x, here.y + 1)) Trail.Step{ .x = here.x, .y = here.y + 1 } else here;
+    const way = if (goal) |at| ahead(r, e, here, at) else null;
+    if (way == null and goal != null and r.living and !c.crawling) turn(r, c, true);
+    const next = way orelse
+        if (!c.crawling and !Trail.rests(f, here.x, here.y) and Trail.roomy(f, here.x, here.y + 1)) Trail.Step{ .x = here.x, .y = here.y + 1 } else here;
     const cold = 1 - 0.5 * @min(1, e.chill);
-    const pace = if (!held and next.y > here.y) fall_speed else speed * cold * (0.6 + 0.8 * @max(0, math.sin(e.age * 3.2)));
+    const pace = if (!held and next.y > here.y) fall_speed else (if (c.crawling) crawl_speed else speed) * cold * (0.6 + 0.8 * @max(0, math.sin(e.age * 3.2)));
     if (c.state != .recover or !held) approach(&c.home, Trail.middle(next), pace * dt);
 }
 
 fn ahead(r: *Room, e: *const Ent, here: Trail.Step, goal: Vec2) ?Trail.Step {
     const c = &e.data.creature;
     const t = &r.trails[@backingInt(Trail.Gait.ooze)];
+    const gait: Trail.Gait = if (c.crawling) .crawl else .ooze;
     const who = if (c.away != null) std.math.maxInt(u32) else c.target.uid;
-    if (r.tick_count >= t.until or t.goal != who) t.update(&r.field, .ooze, who, goal, r.tick_count + trail_ticks);
-    return t.ahead(&r.field, .ooze, here, 1);
+    if (r.tick_count >= t.until or t.goal != who) t.update(&r.field, gait, who, goal, r.tick_count + trail_ticks);
+    return t.towards(&r.field, gait, here, goal);
 }
 
 fn approach(p: *Vec2, goal: Vec2, by: f32) void {
@@ -226,7 +251,7 @@ fn takeShape(r: *Room, e: *Ent) void {
     const half_h = player.approach(e.half.y, high / 2, 20 * dt);
     e.half = .init(bulk / (2 * half_h), half_h);
     e.pos = .init(c.home.x, c.home.y + 2 * tile - half_h);
-    e.ground = Trail.clings(&r.field, at.x, at.y);
+    e.ground = !c.crawling and Trail.rests(&r.field, at.x, at.y);
 }
 
 /// The nearest place to a point that it fits in, or null if there is none.
@@ -240,13 +265,13 @@ pub fn hidingPlace(r: *Room) ?Vec2 {
         if (e.kind == .player and !e.dead) break e;
     } else return null;
     const t = &r.trails[@backingInt(Trail.Gait.ooze)];
-    t.update(&r.field, .ooze, p.uid, p.pos, 0);
+    t.update(&r.field, if (r.living) .crawl else .ooze, p.uid, p.pos, 0);
     var best: ?Vec2 = null;
     var most: u16 = 0;
     for (0..60) |_| {
         const s: Trail.Step = .{ .x = @intCast(r.rng.below(@intCast(r.field.w))), .y = @intCast(r.rng.below(@intCast(r.field.h))) };
         const d = t.distance(&r.field, s) orelse continue;
-        if (d <= most or !Trail.clings(&r.field, s.x, s.y)) continue;
+        if (d <= most or !(r.living or Trail.rests(&r.field, s.x, s.y))) continue;
         most = d;
         best = Trail.middle(s);
         if (d > hiding_distance) break;
@@ -264,6 +289,8 @@ pub fn arrive(r: *Room, e: Ent, at: Vec2) ?u32 {
     c.grip = 0;
     c.away = null;
     c.target = .none;
+    c.crawling = false;
+    if (r.living) turn(r, c, r.rng.chance(0.5));
     c.state = .chase;
     guest.stun = 0;
     guest.frozen = 0;

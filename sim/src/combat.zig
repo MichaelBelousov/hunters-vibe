@@ -10,6 +10,7 @@ const gadgets = @import("gadgets.zig");
 const CellSim = @import("CellSim.zig");
 const Room = @import("Room.zig");
 const Bag = @import("Bag.zig");
+const Rng = @import("Rng.zig");
 const Buttons = @import("player.zig").Buttons;
 const Vec2 = @import("Vec2.zig").Vec2;
 const Ent = entity.Ent;
@@ -33,7 +34,7 @@ pub const TraceHit = struct {
 };
 
 /// Distance along a ray to a box, or null if it misses.
-fn rayBox(from: Vec2, dir: Vec2, center: Vec2, half: Vec2) ?f32 {
+pub fn rayBox(from: Vec2, dir: Vec2, center: Vec2, half: Vec2) ?f32 {
     var t0: f32 = 0;
     var t1: f32 = huge;
     for ([2][4]f32{ .{ from.x, dir.x, center.x, half.x }, .{ from.y, dir.y, center.y, half.y } }) |axis| {
@@ -141,7 +142,7 @@ pub fn shoot(r: *Room, owner: Ref, kind: entity.ShotKind, at: Vec2, vel: Vec2, d
 
 fn hitsOrdnance(s: *const Ent, e: *const Ent) bool {
     switch (s.shotKind().?) {
-        .bullet, .pellet, .bolt, .orb, .disc, .swap, .flame, .ember => {},
+        .bullet, .pellet, .bolt, .orb, .disc, .swap, .flame, .ember, .shard => {},
         else => return false,
     }
     const kind = e.shotKind() orelse return false;
@@ -503,11 +504,11 @@ pub fn usePlayer(r: *Room, e: *Ent, now: Buttons, prev: Buttons, aim: Vec2) void
     const left = p.bag.hand(0);
     const left_uid = if (left) |i| i.uid else 0;
     if (left) |i| {
-        if (i.weapon.big()) return use(r, e, i, now.fire_l or now.fire_r, now.fire_r and !now.fire_l, aim, 0);
-        use(r, e, i, now.fire_l, false, aim, -1);
+        if (i.weapon.big()) return use(r, e, i, now.fire_l or now.fire_r, now.fire_r and !now.fire_l, aim);
+        use(r, e, i, now.fire_l, false, aim);
     }
     if (p.bag.hand(1)) |i| {
-        if (i.uid != left_uid) use(r, e, i, now.fire_r, false, aim, 1);
+        if (i.uid != left_uid) use(r, e, i, now.fire_r, false, aim);
     }
 }
 
@@ -539,6 +540,21 @@ pub fn power(p: *const Player, w: *const Weapon) f32 {
     return k * info.damage;
 }
 
+/// Shots are aimed in this many bits, so that they can be sent exactly.
+pub const angle_bits = 10;
+
+/// The nearest angle that can be sent, from 0 to a full turn.
+pub fn roundTurn(angle: f32) f32 {
+    const steps: f32 = 1 << angle_bits;
+    return @mod(@round(angle / std.math.tau * steps), steps) / steps * std.math.tau;
+}
+
+/// What the pattern of a spray is drawn from: the server's seed, the id of whoever shoots, and which of their shots
+/// since an update this is. Everyone in the room knows all of it, so it is only for shots that nobody gains from predicting.
+pub fn sprayRng(seed: u32, id: u16, volley: u32, nth: u32) Rng {
+    return .init(Rng.hash(seed, id, volley, nth));
+}
+
 /// A weapon being used. It works on a copy, since the shot it fires can empty or rearrange the bag it came from.
 pub const Grip = struct {
     r: *Room,
@@ -551,7 +567,7 @@ pub const Grip = struct {
         if (g.p.bag.byUid(g.uid)) |i| i.weapon = g.w;
     }
 
-    /// Large weapons wear out with use and are lost at zero. The owner hears about it well before.
+    /// Weapons wear out with use and are lost at zero. The owner hears about it well before.
     pub fn wear(g: *Grip, amount: f32) void {
         const life = g.w.info().life;
         if (life <= 0) return;
@@ -570,6 +586,18 @@ pub const Grip = struct {
         g.r.emit(.shatter, g.e.pos, .zero, 0);
     }
 
+    /// Notes a shot in this direction. Returns what to draw its pattern from if it is a spray.
+    fn pull(g: *Grip, angle: f32) Rng {
+        const p = g.p;
+        if (p.volley != g.r.volley) {
+            p.volley = g.r.volley;
+            p.pulls = 0;
+        }
+        defer p.pulls +%= 1;
+        g.r.fired.add(.{ .player = g.e.data.player, .weapon = g.w.type, .angle = angle, .uid = g.r.next_uid });
+        return sprayRng(g.r.spray_seed, g.e.id, p.volley, p.pulls);
+    }
+
     fn spend(g: *Grip) void {
         if (g.w.info().mag == 0) return;
         g.w.mag -= 1;
@@ -577,14 +605,14 @@ pub const Grip = struct {
     }
 };
 
-fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec2, side: i32) void {
+fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec2) void {
     var g: Grip = .{ .r = r, .e = e, .p = r.playerOf(e).?, .uid = item.uid, .w = item.weapon };
     defer g.save();
     const p = g.p;
     const w = &g.w;
     const kind = w.type.kind();
     const big = w.big();
-    if (kind == .radar) return;
+    if (kind == .radar) return g.wear(dt);
     const release = !held and w.held;
     w.held = held;
     if (kind == .sniper and big and alt) {
@@ -597,10 +625,11 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
         return;
     }
     p.fire_anim = 0.1;
-    var muzzle = e.pos.add(.init(math.float(side * 2), -2)).add(aim.scale(11));
+    var muzzle = e.pos.add(.init(0, -2)).add(aim.scale(11));
     if (body.overlaps(r.field.view(), muzzle, .splat(1))) muzzle = e.pos.add(.init(0, -2));
     if (kind == .laser) return useLaser(&g, muzzle, aim);
     if (kind == .freeze_ray) return gadgets.useFreeze(&g, muzzle, aim);
+    if (kind == .scanner) return gadgets.useScanner(&g, muzzle, aim);
     if (w.cooldown > 0 or w.reload > 0) return;
     if (w.info().mag > 0 and w.mag <= 0) return;
 
@@ -608,23 +637,29 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
     const rate = math.powi(0.9, p.module(.overclock));
     w.cooldown = w.info().cooldown * rate;
     const me = e.ref();
-    const angle = aim.angle();
+    // Players only learn where a single bullet strayed from the angle they are sent.
+    const angle = roundTurn(aim.angle() + switch (kind) {
+        .sidearm => r.rng.range(-0.02, 0.02),
+        .machine_gun => r.rng.range(-0.09, 0.09),
+        else => 0,
+    });
+    var spray = g.pull(angle);
     // Large launchers fire a fan of three.
     const fan: []const i32 = if (big) &.{ -1, 0, 1 } else &.{0};
 
     switch (kind) {
         .sidearm => {
-            _ = shoot(r, me, .bullet, muzzle, spread(r, angle, 0.02).scale(430), damage, .kinetic, .{ .life = 1.2 });
+            _ = shoot(r, me, .bullet, muzzle, Vec2.polar(angle).scale(430), damage, .kinetic, .{ .life = 1.2 });
             r.emit(.muzzle, muzzle, aim, 0);
         },
         .machine_gun => {
-            _ = shoot(r, me, .bullet, muzzle, spread(r, angle, 0.09).scale(470), damage, .kinetic, .{ .life = 1.1 });
+            _ = shoot(r, me, .bullet, muzzle, Vec2.polar(angle).scale(470), damage, .kinetic, .{ .life = 1.1 });
             r.emit(.muzzle, muzzle, aim, 0);
         },
         .shotgun => {
             for (0..if (big) 7 else 5) |_| {
-                const dir = spread(r, angle, if (big) 0.24 else 0.34);
-                _ = shoot(r, me, .pellet, muzzle, dir.scale(r.rng.range(330, 420)), damage, .kinetic, .{ .life = 0.42 });
+                const dir = spread(&spray, angle, if (big) 0.24 else 0.34);
+                _ = shoot(r, me, .pellet, muzzle, dir.scale(spray.range(330, 420)), damage, .kinetic, .{ .life = 0.42 });
             }
             p.move.vel = p.move.vel.sub(aim.scale(if (big) 150 else 90));
             r.emit(.muzzle, muzzle, aim, 1);
@@ -648,9 +683,9 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
             r.emit(.muzzle, muzzle, aim, 1);
         },
         .flame_thrower => {
-            const dir = spread(r, angle, 0.14);
-            const vel = dir.scale(r.rng.range(190, 240)).add(p.move.vel.scale(0.4));
-            const life = r.rng.range(0.36, 0.5) * @as(f32, if (big) 1 else 0.7);
+            const dir = spread(&spray, angle, 0.14);
+            const vel = dir.scale(spray.range(190, 240)).add(p.move.vel.scale(0.4));
+            const life = spray.range(0.36, 0.5) * @as(f32, if (big) 1 else 0.7);
             _ = shoot(r, me, .flame, muzzle, vel, damage, .fire, .{ .life = life, .gravity = -60 });
         },
         .grenades => {
@@ -677,8 +712,8 @@ fn use(r: *Room, e: *Ent, item: *const Bag.Item, held: bool, alt: bool, aim: Vec
     g.wear(1);
 }
 
-fn spread(r: *Room, angle: f32, by: f32) Vec2 {
-    return .polar(angle + r.rng.range(-by, by));
+fn spread(rng: *Rng, angle: f32, by: f32) Vec2 {
+    return .polar(angle + rng.range(-by, by));
 }
 
 fn useLightning(r: *Room, me: Ref, big: bool, muzzle: Vec2, aim: Vec2, damage: f32) void {
@@ -719,10 +754,12 @@ fn useBombs(g: *Grip, held: bool, release: bool, aim: Vec2) void {
     const tap = release and w.hold < 0.35;
     w.hold = 0;
     if (!tap or w.cooldown > 0 or w.mag <= 0) return;
+    _ = g.pull(aim.angle());
     w.cooldown = w.info().cooldown;
     const vel = aim.scale(if (w.big()) 340 else 230).add(g.p.move.vel.scale(0.4));
     _ = shoot(g.r, g.e.ref(), .bomb, g.e.pos.add(.init(0, -4)), vel, power(g.p, w), .blast, .{ .life = 60, .gravity = 620 });
     g.spend();
+    g.wear(1);
 }
 
 const max_pierced = 12;

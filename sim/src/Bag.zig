@@ -13,8 +13,8 @@ pub const part_count = 3 * parts_per_key;
 pub const Zone = enum(u8) { hands, body, pack };
 /// How many pairs of hands the row of weapons has. Only one is in use at a time.
 pub const layouts = 5;
-/// Every item fills at least one of the 98 cells.
-pub const max_items = 98;
+/// Every item fills at least one of the 112 cells.
+pub const max_items = 112;
 
 pub const Weapon = struct {
     type: WeaponType = .none,
@@ -87,8 +87,8 @@ pub fn view(b: *const Bag) []const Item {
 pub fn stack(kind: PickupKind, sub: u8) i32 {
     return switch (kind) {
         .ability => if (isKey(kind, sub) or sub == @backingInt(Ability.thermal_shell)) 1 else 3,
-        .ingredient => 10,
-        .medkit => 3,
+        .ingredient => 20,
+        .medkit => 5,
         else => 1,
     };
 }
@@ -141,24 +141,26 @@ pub fn wants(b: *const Bag, kind: PickupKind, sub: u8) bool {
 }
 
 /// A shape or grid as one bit per cell, row by row.
-pub const Outline = extern struct { cells: u64 = 0, w: u8 = 0, h: u8 = 0 };
+pub const Outline = extern struct { cells: [2]u64 = .{ 0, 0 }, w: u8 = 0, h: u8 = 0 };
 
 pub fn outline(kind: PickupKind, sub: u8, rot: u2) Outline {
     const shape = shapeOf(kind, sub);
     const flat = rot % 2 == 0;
     var o: Outline = .{ .w = @intCast(if (flat) shape[0].len else shape.len), .h = @intCast(if (flat) shape.len else shape[0].len) };
     var cells: Cells = .{ .shape = shape, .at = .{ .rot = rot } };
-    while (cells.next()) |c| o.cells |= @as(u64, 1) << @intCast(c[1] * o.w + c[0]);
+    var mask: Mask = 0;
+    while (cells.next()) |c| mask |= @as(Mask, 1) << @intCast(c[1] * o.w + c[0]);
+    o.cells = .{ @truncate(mask), @intCast(mask >> 64) };
     return o;
 }
 
 pub fn zoneOutline(z: Zone) Outline {
     const s = size(z);
-    var o: Outline = .{ .w = s.w, .h = s.h };
+    var mask: Mask = 0;
     for (0..s.h) |y| for (0..s.w) |x| {
-        if (z != .body or body_shape[y][x] == 'X') o.cells |= bit(z, x, y);
+        if (z != .body or body_shape[y][x] == 'X') mask |= bit(z, x, y);
     };
-    return o;
+    return .{ .cells = .{ @truncate(mask), @intCast(mask >> 64) }, .w = s.w, .h = s.h };
 }
 
 const Shape = []const []const u8;
@@ -192,12 +194,12 @@ pub fn size(z: Zone) struct { w: u8, h: u8 } {
     return switch (z) {
         .hands => .{ .w = layouts * 2, .h = 1 },
         .body => .{ .w = 6, .h = 9 },
-        .pack => .{ .w = 8, .h = 7 },
+        .pack => .{ .w = 10, .h = 7 },
     };
 }
 
 /// One bit per cell of a zone.
-const Mask = u64;
+const Mask = u128;
 
 fn bit(z: Zone, x: usize, y: usize) Mask {
     return @as(Mask, 1) << @intCast(y * size(z).w + x);
@@ -416,7 +418,7 @@ pub fn canCraft(b: *Bag, recipe: defs.Recipe) bool {
         },
         .upgrade => |h| {
             const w = (b.hand(h) orelse return false).weapon;
-            return w.type != .radar and w.level < 4;
+            return w.type != .radar and w.type != .scanner and w.level < 4;
         },
         .heal, .module => return true,
     }

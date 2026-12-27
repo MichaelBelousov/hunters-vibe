@@ -11,3 +11,4 @@ export/
 zig-out/
 .zig-cache/
 zig-pkg/
+players.db*

@@ -3,6 +3,7 @@ const std = @import("std");
 const sim = @import("sim");
 const Server = @import("Server.zig");
 const protocol = @import("protocol.zig");
+const Records = @import("Records.zig");
 const Match = Server.Match;
 const Address = std.Io.net.IpAddress;
 const Vec2 = sim.Vec2;
@@ -42,20 +43,26 @@ const Host = struct {
     }
 };
 
-const Config = extern struct { seed: u64, capacity: u32, respawn_ticks: u32, reset_ticks: u32, cheats: bool };
+const Config = extern struct { seed: u64, capacity: u32, respawn_ticks: u32, reset_ticks: u32, grace_ticks: u32, cheats: bool };
 
-/// Returns null without memory. `entropy` keeps keys from being guessed.
-export fn bh_server_create(cfg: *const Config, entropy: *const [std.Random.DefaultCsprng.secret_seed_length]u8) ?*Host {
+/// Returns null without memory. `entropy` keeps keys from being guessed. `scores` is where to keep lifetime scores, if at all.
+export fn bh_server_create(cfg: *const Config, entropy: *const [std.Random.DefaultCsprng.secret_seed_length]u8, scores: ?[*:0]const u8) ?*Host {
     const h = gpa.create(Host) catch return null;
     h.* = .{ .keys = .init(entropy.*), .server = undefined };
     h.server = Server.init(gpa, .{ .capacity = cfg.capacity, .match = .{
         .seed = cfg.seed,
         .respawn_ticks = cfg.respawn_ticks,
         .reset_ticks = cfg.reset_ticks,
+        .grace_ticks = cfg.grace_ticks,
         .cheats = cfg.cheats,
     } }, h.keys.random()) catch {
         gpa.destroy(h);
         return null;
+    };
+    var why: [256]u8 = undefined;
+    if (scores) |path| h.server.tools.records = Records.open(path, h.keys.random(), &why) catch blk: {
+        h.server.tools.log.add("CANNOT KEEP SCORES: {s}", .{std.mem.sliceTo(&why, 0)});
+        break :blk null;
     };
     return h;
 }
@@ -214,6 +221,12 @@ export fn bh_debug_hurt(h: *Host, slot: u32, amount: f32, by: u32) void {
 export fn bh_debug_power(h: *Host, slot: u32) void {
     const m, const s, _, _ = h.ent(slot) orelse return;
     m.powerOn(s.land);
+}
+
+/// Returns 1 if the portal in the player's room is open now, 0 if there is none, and -1 if it could not be opened.
+export fn bh_debug_portal(h: *Host, slot: u32) i32 {
+    const m, const s, _, _ = h.ent(slot) orelse return -1;
+    return @intFromBool(m.forcePortal(s) catch return -1);
 }
 
 export fn bh_debug_win(h: *Host, slot: u32) void {

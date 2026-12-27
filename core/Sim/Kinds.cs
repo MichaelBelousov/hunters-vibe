@@ -3,8 +3,9 @@ using System.Numerics;
 namespace Bounty.Core.Sim;
 
 public enum EntKind : byte { Player, Creature, Shot, Pickup, Flora, Crate, Lamp, Terminal, Portal, Boss, Bank, Generator, Lock }
-public enum PortalState : byte { Off, Searching, Open }
-public enum ShotKind : byte { Bullet, Pellet, Missile, Bomb, Napalm, IceShard, Bolt, Orb, Ember, Seeker, Flame, Grenade, Swap, Disc, WallSeed, Mine }
+/// A spent one was used not long ago, but the world on the other side is gone.
+public enum PortalState : byte { Off, Searching, Open, Used, Spent }
+public enum ShotKind : byte { Bullet, Pellet, Missile, Bomb, Napalm, IceShard, Bolt, Orb, Ember, Seeker, Flame, Grenade, Swap, Disc, WallSeed, Mine, Shard }
 public enum PickupKind : byte { Weapon, Ability, Ingredient, Module, Medkit, Part }
 
 [Flags]
@@ -22,7 +23,7 @@ public enum BossMove : byte { Dormant, Idle, Fan, Floor, Beam, Seekers, Drones }
 
 public enum FxKind : byte
 {
-    Muzzle, Tracer, Arc, Beam, Slash, Explosion, Fireball, Spark, Blood, Death, Steam, Pulse, Splash, Shatter, Number, Warn, Teleport, Dust, Deflect, Heal, Frost, Combo, Thrust
+    Muzzle, Tracer, Arc, Beam, Slash, Explosion, Fireball, Spark, Blood, Death, Steam, Pulse, Splash, Shatter, Number, Warn, Teleport, Dust, Deflect, Heal, Frost, Combo, Thrust, Scan
 }
 
 public readonly record struct Fx(FxKind Kind, Vector2 A, Vector2 B, byte P);

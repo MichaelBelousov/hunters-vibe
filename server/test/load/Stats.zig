@@ -20,7 +20,7 @@ pub const Traffic = struct {
     bytes: u64 = 0,
 
     /// IPv4 and UDP.
-    const headers = 28;
+    pub const headers = 28;
 
     pub fn add(t: *Traffic, payload: usize) void {
         t.packets += 1;

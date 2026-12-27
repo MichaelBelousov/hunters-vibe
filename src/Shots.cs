@@ -122,10 +122,60 @@ public partial class Shots : Node
     }
 
     void Aim(float x, float y) => GetViewport().PushInput(new InputEventMouseMotion { Position = new Vector2(x, y) }, true);
+    void Click(bool down) => GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = down, Position = _client.Input_.Mouse }, true);
 
     /// Next to an exit of the room the player is in.
     void WarpTo(LocalServer.ExitInfo e, float dx, float dy) =>
         Warp(new V2(e.X * 8 + (e.Side == Side.Left ? dx : e.Side == Side.Right ? -dx : 0), e.Y * 8 + dy));
+
+    async Task SpawnList()
+    {
+        _client.ToggleDebug();
+        _client.Game.Gained.Add((PickupKind.Ingredient, 0, 3));
+        _client.Game.Gained.Add((PickupKind.Medkit, 0, 1));
+        Aim(200, 203);
+        await Frames(10);
+        await Save("debug_tile");
+        Aim(400, 150);
+        await Frames(10);
+        await Save("debug_hud");
+        foreach (string tab in new[] { "WEAPONS", "ABILITIES", "ENEMIES" })
+        {
+            Vector2 at = _client.Debug!.TabAt(tab);
+            Aim(at.X, at.Y);
+            Key("fire_left", true);
+            await Frames(3);
+            Key("fire_left", false);
+            Aim(400, 150);
+            await Frames(10);
+            await Save("debug_" + tab.ToLowerInvariant());
+        }
+        _client.ToggleDebug();
+    }
+
+    /// Both sides of one door for every pair of biomes that meet, and of one hatch.
+    async Task Doors()
+    {
+        var rooms = Game.Rooms(Me).ToList();
+        var seen = new HashSet<(Theme, Theme, bool)>();
+        for (int id = 0; id < rooms.Count; id++)
+        {
+            foreach (LocalServer.ExitInfo e in Game.Exits(Me, id))
+            {
+                (Theme here, Theme there) = (rooms[id].Theme, rooms[e.Neighbor].Theme);
+                bool hatch = e.Side is Side.Up or Side.Down;
+                if (e.Secret || here >= there || e.Side is Side.Left or Side.Up || !seen.Add((here, there, hatch))) continue;
+                foreach ((int room, int other, string side) in new[] { (id, (int)e.Neighbor, "a"), (e.Neighbor, id, "b") })
+                {
+                    if (!await Enter(room)) continue;
+                    Game.ClearCreatures(Me);
+                    WarpTo(Game.Exits(Me, room).First(o => o.Neighbor == other), 24, hatch && side == "a" ? -40 : 0);
+                    await Frames(12);
+                    await Save($"door_{here}_{there}_{(hatch ? "hatch" : "side")}_{side}");
+                }
+            }
+        }
+    }
 
     async Task CoreDoor(string name)
     {
@@ -142,9 +192,9 @@ public partial class Shots : Node
 
     async Task Arsenal()
     {
-        await GoTo(n => n.Kind == RoomKind.Portal);
+        await GoTo(n => n.Kind == RoomKind.Gate);
         Arm(WeaponType.Sidearm);
-        Warp(new V2(1300, 480));
+        Warp(new V2(256, 200));
         await Frames(50);
         V2 at = S.Pos;
         for (int page = 0; page * 10 + 1 < (int)WeaponType.Count; page++)
@@ -172,9 +222,78 @@ public partial class Shots : Node
         }
     }
 
-    async Task Abilities()
+    /// Keycard pieces that lie out of reach.
+    async Task Cliffs()
+    {
+        int[] rooms = Game.Rooms(Me).Select((r, i) => (r, i)).Where(p => p.r.Kind == RoomKind.Normal).Select(p => p.i).ToArray();
+        int found = 0;
+        foreach (int room in rooms)
+        {
+            if (found == 3 || !await Enter(room)) continue;
+            var ghosts = _client.Game.Room!.Ghosts.Values;
+            Ghost? part = ghosts.FirstOrDefault(g => g.Kind == EntKind.Pickup && (PickupKind)g.Sub == PickupKind.Part);
+            if (part == null || !ghosts.Any(g => g.Kind == EntKind.Lamp && MathF.Abs(g.Pos.X - part.Pos.X) < 3 && MathF.Abs(g.Pos.Y - part.Pos.Y) < 24)) continue;
+            Game.ClearCreatures(Me);
+            float middle = MathF.Floor(part.Pos.X / 512) * 512 + 256;
+            Warp(new V2(middle, 200));
+            await Frames(60);
+            await Save($"cliff_{found++}");
+        }
+    }
+
+    async Task Portals()
     {
         await GoTo(n => n.Kind == RoomKind.Portal);
+        V2 at = Game.Find(Me, EntKind.Portal)!.Value.Pos;
+        Warp(at + new V2(50, 20));
+        await Frames(40);
+        foreach (PortalState state in Enum.GetValues<PortalState>())
+        {
+            Game.SetSub(Me, EntKind.Portal, (int)state);
+            await Frames(90);
+            await Save($"portal_{state}");
+        }
+        Game.SetSub(Me, EntKind.Portal, 0);
+
+        var other = new ClientNode("127.0.0.1", Port, "PREY");
+        var hidden = new SubViewport { Size = new Vector2I(480, 270) };
+        AddChild(hidden);
+        hidden.AddChild(other);
+        await Frames(60);
+        Game.SetBody(other.Game.Slot, 1e6f, 1e6f);
+        Game.OpenPortal(Me);
+        await Frames(10);
+        Warp(at);
+        Key("interact", true);
+        await Frames(60);
+        Key("interact", false);
+        await Frames(40);
+        await Save("portal_hunting");
+        Game.Place(other.Game.Slot, S.Room);
+        await Frames(60);
+        await Save("portal_prey_near");
+        int slot = (int)other.Game.Slot;
+        await GoHome();
+        Game.Place((uint)slot, 0);
+        await Frames(40);
+        await Save("portal_home");
+        hidden.QueueFree();
+        await Frames(20);
+    }
+
+    async Task GoHome()
+    {
+        Warp(Game.Find(Me, EntKind.Portal)!.Value.Pos);
+        await Frames(10);
+        Key("interact", true);
+        await Frames(10);
+        Key("interact", false);
+        await Frames(60);
+    }
+
+    async Task Abilities()
+    {
+        await GoTo(n => n.Kind == RoomKind.Gate);
         Game.EmptyBag(Me);
         Give(PickupKind.Ability, (int)Ability.PhaseDash);
         Give(PickupKind.Ability, (int)Ability.RocketJump, 2);
@@ -183,7 +302,7 @@ public partial class Shots : Node
         Give(PickupKind.Part, 0);
         Give(PickupKind.Part, 1);
         Give(PickupKind.Ability, (int)Ability.GreenKey);
-        Warp(new V2(1300, 480));
+        Warp(new V2(256, 200));
         await Frames(60);
         Key("jump", true);
         await Frames(8);
@@ -203,6 +322,90 @@ public partial class Shots : Node
         await Save("abilities");
         Key("inventory", true);
         await Frames(10);
+    }
+
+    /// Shardbacks from up close, on the ground and up walls, with where they are on screen.
+    async Task Crawl()
+    {
+        int seen = 0;
+        for (int id = 0; id < Game.Rooms(Me).Count() && seen < 4; id++)
+        {
+            var n = Game.Rooms(Me).ElementAt(id);
+            if (n.Kind != RoomKind.Normal || n.Theme is not (Theme.Cavern or Theme.Ice) || !await Enter(id)) continue;
+            if (_client.Game.Room!.Ghosts.Values.FirstOrDefault(g => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Shardback) is not { } g) continue;
+            Warp(g.Pos + new V2(60, -30));
+            for (int i = 0, flat = 0, up = 0; i < 700 && (flat < 6 || up < 6); i++)
+            {
+                await Frames(1);
+                bool climbs = !g.Has(EntFlags.Ground) && g.Vel.Y < 0;
+                if (i % 8 != 0 || (climbs ? up : flat) >= 6 || !climbs && i % 24 != 0) continue;
+                Vector2 at = new Vector2(g.Pos.X, g.Pos.Y) - _client.View.CameraOrigin;
+                if (!new Rect2(40, 40, 400, 190).HasPoint(at)) continue;
+                string name = climbs ? $"crawl_{seen}_up_{up++}" : $"crawl_{seen}_flat_{flat++}";
+                GD.Print($"at {name} {(int)at.X} {(int)at.Y}");
+                await Save(name);
+            }
+            seen++;
+        }
+    }
+
+    /// The scanner, what it writes down, every tab of the menu, and a shardback in a few rooms.
+    async Task Scanning()
+    {
+        Arm(WeaponType.Scanner);
+        Vector2 On(V2 pos) => new Vector2(pos.X, pos.Y) - _client.View.CameraOrigin;
+        async Task Read(Func<Ghost, bool> which, string? name, int side = 60)
+        {
+            if (_client.Game.Room!.Ghosts.Values.FirstOrDefault(which) is not { } g) return;
+            Warp(g.Pos + new V2(side, -4));
+            await Frames(50);
+            for (int i = 0; i < 140; i++)
+            {
+                Vector2 at = On(g.Pos);
+                Aim(at.X, at.Y);
+                if (i == 3) Click(true);
+                if (i == 85 && name != null) await Save(name);
+                await Frames(1);
+            }
+            Click(false);
+            await Frames(5);
+        }
+        await Read(g => g.Kind == EntKind.Crate, "scan_crate");
+        await Read(g => g.Kind == EntKind.Portal, "scan_portal", 80);
+        Arm(WeaponType.Bombs);
+        Aim(400, 120);
+        Click(true);
+        await Frames(3);
+        Click(false);
+        await Frames(80);
+        Arm(WeaponType.Scanner);
+        await Read(g => g.Kind == EntKind.Shot, "scan_bomb", 40);
+        for (int id = 0, seen = 0; id < Game.Rooms(Me).Count() && seen < 3; id++)
+        {
+            var n = Game.Rooms(Me).ElementAt(id);
+            if (n.Kind != RoomKind.Normal || n.Theme is not (Theme.Cavern or Theme.Ice) || !await Enter(id)) continue;
+            if (!_client.Game.Room!.Ghosts.Values.Any(Is)) continue;
+            Ghost g = _client.Game.Room.Ghosts.Values.First(Is);
+            Warp(g.Pos + new V2(70, -20));
+            for (int i = 0; i < 5; i++)
+            {
+                await Frames(35);
+                await Save($"shardback_{seen}_{i}");
+            }
+            await Read(Is, $"scan_shardback_{seen}");
+            await Read(g => g.Kind == EntKind.Flora, null, 30);
+            seen++;
+        }
+        static bool Is(Ghost g) => g.Kind == EntKind.Creature && (Species)g.Sub == Species.Shardback;
+        Key("inventory", true);
+        foreach (string tab in GameMenu.Tabs)
+        {
+            Button b = _client.FindChildren("*", "Button", true, false).Cast<Button>().First(b => b.Text == tab.ToUpperInvariant());
+            b.EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames(10);
+            await Save("menu_" + tab);
+        }
+        Key("inventory", true);
     }
 
     async Task Feeding()
@@ -236,10 +439,28 @@ public partial class Shots : Node
             if (info.Kind != RoomKind.Normal || info.Theme != Theme.UnoxVein || !await Enter(id)) continue;
             Game.ClearCreatures(Me);
             if (!Game.Summon(Me, _client.Game.Move.Pos - new V2(130, 0))) continue;
-            Game.SetBody(Me, 100, 0);
             Aim(120, 130);
-            await Frames(75);
-            await Save("unoxcyte");
+            var seen = new HashSet<bool>();
+            // It arrives either way by chance.
+            for (int i = 0; i < 16 && seen.Count < 2; i++)
+            {
+                Game.Summon(Me, _client.Game.Move.Pos - new V2(i % 2 == 0 ? 170 : -170, i / 2 % 2 * 60));
+                await Frames(45);
+                bool floor = false;
+                for (int k = 0; k < 60 && !floor; k++)
+                {
+                    await Frames(1);
+                    floor = Blob(g => g.Has(EntFlags.Ground));
+                }
+                if (floor) await Frames(20);
+                if (!seen.Add(floor)) continue;
+                for (int k = 0; k < 3; k++)
+                {
+                    await Save($"unoxcyte_{(floor ? "floor" : "wall")}_{k}");
+                    await Frames(14);
+                }
+            }
+            Game.SetBody(Me, 100, 0);
             for (int i = 0; i < 900 && !Blob(g => (AiState)g.Anim == AiState.Attack); i++) await Frames(1);
             await Frames(8);
             await Save("unoxcyte_pull");
@@ -284,8 +505,13 @@ public partial class Shots : Node
     async Task Motion()
     {
         Engine.MaxFps = 144;
-        await GoTo(n => n.Kind == RoomKind.Portal);
-        Warp(new V2(300, 480));
+        int[] bases = Game.Rooms(Me).Select((r, i) => (r, i)).Where(p => p.r.Kind == RoomKind.Normal && p.r.Theme == Theme.Base).Select(p => p.i).ToArray();
+        float? start = null;
+        for (int i = 0; i < bases.Length && start == null; i++)
+            if (await Enter(bases[i])) start = LevelStretch(_client.Game.Room!.Grid);
+        if (start == null) return;
+        Game.ClearCreatures(Me);
+        Warp(new V2(start.Value, 200));
         await Frames(60);
         foreach (string way in new[] { "right", "left" })
         {
@@ -308,6 +534,18 @@ public partial class Shots : Node
         }
     }
 
+    /// Where a walk of 20 tiles to the right goes over level ground while the camera follows.
+    public static float? LevelStretch(TileGrid g)
+    {
+        const int length = 22, floor = 27, half = 30;
+        for (int x = half; x + length + half < g.W; x++)
+        {
+            bool level = Enumerable.Range(x, length).All(i => g.Solid(i, floor) && Enumerable.Range(1, 4).All(up => !g.Solid(i, floor - up)));
+            if (level) return (x + 1) * TileGrid.Tile;
+        }
+        return null;
+    }
+
     static int Steps(List<float> v) => v.Zip(v.Skip(1)).Count(p => p.First != p.Second);
 
     static int Turns(List<float> v)
@@ -328,10 +566,40 @@ public partial class Shots : Node
         await Frames(60);
         Aim(330, 130);
         await Frames(30);
-        await Save("portal");
+        await Save("start");
+        if (OS.GetCmdlineUserArgs().Contains("--cliff"))
+        {
+            await Cliffs();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--portal"))
+        {
+            await Portals();
+            return;
+        }
         if (OS.GetCmdlineUserArgs().Contains("--motion"))
         {
             await Motion();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--debug"))
+        {
+            await SpawnList();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--crawl"))
+        {
+            await Crawl();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--scan"))
+        {
+            await Scanning();
+            return;
+        }
+        if (OS.GetCmdlineUserArgs().Contains("--doors"))
+        {
+            await Doors();
             return;
         }
         await Hunt();
@@ -350,20 +618,7 @@ public partial class Shots : Node
             await Save("generator_on");
             await CoreDoor("on");
         }
-        foreach (PortalState state in new[] { PortalState.Searching, PortalState.Open })
-        {
-            await GoTo(n => n.Kind == RoomKind.Portal);
-            Game.SetSub(Me, EntKind.Portal, (int)state);
-            await Frames(30);
-            await Save($"portal_{state}");
-        }
-        await GoTo(n => n.Kind == RoomKind.Portal);
-        foreach (var (name, x) in new[] { ("gallery", 300), ("floor", 1300) })
-        {
-            Warp(new V2(x, name == "gallery" ? 200 : 480));
-            await Frames(50);
-            await Save("portal_" + name);
-        }
+        await Portals();
         Arm(WeaponType.Saber, WeaponType.Bombs, WeaponType.Sniper);
         for (int i = 0; i < 4; i++) Give(PickupKind.Ingredient, i, 3 + i * 3);
         foreach (Module m in new[] { Module.Plating, Module.Servo, Module.Loader }) Give(PickupKind.Module, (int)m);
@@ -387,17 +642,7 @@ public partial class Shots : Node
         await Frames(10);
         await Save("console");
         Key("console", true);
-        _client.ToggleDebug();
-        _client.Game.Gained.Add((PickupKind.Ingredient, 0, 3));
-        _client.Game.Gained.Add((PickupKind.Medkit, 0, 1));
-        Aim(200, 203);
-        await Frames(10);
-        await Save("debug_tile");
-        Aim(400, 150);
-        await Frames(10);
-        await Save("debug_hud");
-        _client.ToggleDebug();
-        if (OS.GetCmdlineUserArgs().Contains("--portal")) return;
+        await SpawnList();
         if (await GoTo(n => n.Kind == RoomKind.Security)) await Save("security");
         if (await GoTo(n => n.Kind == RoomKind.Vault))
         {

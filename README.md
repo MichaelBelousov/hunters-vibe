@@ -10,7 +10,7 @@ Needs Zig 0.17 on the path and the .NET build of Godot 4.4.1. The distro `godot`
 
     ./dev run                      # main menu: host or join
     ./dev run --host               # host and play straight away
-    ./dev zig-server               # dedicated server without Godot, Linux only: [address:port] [--seed N] [--cheats], UDP 27015
+    ./dev zig-server               # dedicated server without Godot, Linux only: [address:port] [--seed N] [--cheats] [--players file.db], UDP 27015
     ./dev server --port 27015      # the same server inside headless Godot, for one match
     ./dev join 192.168.1.5:27015 --name MIKE
     ./dev edit                     # open the editor
@@ -27,7 +27,7 @@ export, because Godot 4.4 cannot export C# projects to the web and browsers cann
 
 ## Controls
 
-These are the defaults. Every key can be changed under Controls in the pause menu (Escape), where each action takes two.
+These are the defaults. Every key can be changed under Settings in the menu (Escape), where each action takes two.
 
 A/D move, Space jump (hold to swim up), S+Space drop through platforms, W/S climb ladders (jump to let go), mouse aims, left/right click fire
 the left/right hand. 1 to 5 pick a loadout and the mouse wheel steps through them, E use, H use a medkit, F detonate bombs, Shift dash (once found), Space again in mid-air for a rocket jump or a jetpack (once found), I (or Tab)
@@ -36,17 +36,21 @@ cliffs have to be climbed by their slopes.
 
 You can hold your breath for 12 seconds. The bar only shows while it is not full and refills in about a second of air.
 
+The menu has tabs for the inventory, logs, settings and exit. The world goes on while it is open, but the camera stands still.
+
 In the inventory: drag to move, R rotates what you are dragging, right click uses or equips, drag outside to drop.
 
 In debug builds (anything started through `./dev`), the backquote key opens a console at the bottom of the screen. `/debug`
-toggles a list of every item: scroll it with the wheel and click to spawn. While it is open, the mouse
+toggles lists of every item, weapon, ability and enemy: scroll with the wheel and click to spawn. While it is open, the mouse
 also shows what the tile under it is. The server has to be a debug build too.
 `/meatballs` brings the unoxcyte to you, in a game you host.
+`/opensesame` opens the portal in the room you are in at once, in a game you host. It leads to another player's world, however
+new, or if there is none to a new world that nobody owns, which is gone once you leave it.
 
 ## Inventory
 
 Every item has a shape and takes up room in one of three grids: two hand slots (two-handed weapons fill both), a
-body-shaped grid for worn gear, and the pack. Armor, equipment and abilities only work while worn. Keycards work from
+body-shaped grid for worn gear, and the pack of 10 by 7 cells. Up to 20 of an ingredient or 5 medkits share a cell. Armor, equipment and abilities only work while worn. Keycards work from
 the pack. If something does not fit you cannot pick it up. The starting sidearm and abilities cannot be dropped.
 
 Every gun comes in two sizes. One-handed ones are weaker with small magazines and long reloads, but pair with anything in
@@ -68,7 +72,7 @@ sidearm starts in the left hand of the first. A new weapon goes to the first loa
 full. Drag weapons between loadouts in the inventory, for example to pair one-handed ones. Keys 1 to 5 pick any loadout,
 the wheel skips empty ones.
 
-Two-handed weapons wear out as they are used and break for good at zero. The bar on the weapon, in the HUD and the
+All weapons but the sidearm and the scanner wear out as they are used and break for good at zero, large ones later. The bar on the weapon, in the HUD and the
 inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin, 1 circuit) to restore 60%.
 
 ## How a round works
@@ -78,17 +82,22 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 - Caverns, fungal, ice and unox ship vein rooms are climbed over hills and shelves; bases and the rest use ladders.
 - The map (M) shows only rooms you have been in, with their doors. Gold doors are untried, other colors are locked, and
   secret doors stay off the map until you break through the dirt that hides them. Survey terminals mark the ring's vault,
-  its portal and a keycard piece you still need, never the generator or the core.
+  its gate room and a keycard piece you still need, never the generator or the core.
 - Doors only ever need keycards, and the core door also power. Each ring has one keycard in three pieces: one in its security
   room and two in ordinary rooms you can reach without it. The third piece you pick up makes the card.
-- A ring's keycard opens its vault and the way inward from its portal room, so you always go back through a portal room to
-  get deeper. Locked caches in earlier rings reward returning later.
-- Abilities and weapons are spread evenly over the rooms. Abilities open nothing. See `GAMEPLAY.md` for what they do.
-- Every portal is a join between two worlds: it leads to one portal in one other player's world, and back.
-- Your portals start dead. Starting the generator, in a room of the outer ring, brings them all to life. Each then joins
-  a portal of the same ring in another powered world and stays joined until one of the worlds is gone. Until you start
-  it nobody can get in, but the door to the core stays locked too.
-- The counter at the foot of a portal shows how often it has been used: if yours moved and it was not you, someone came through.
+- Some pieces lie on a cliff that only a dash, a rocket jump or a jetpack gets you up. One of those is always to be found
+  without that ring's card.
+- A ring's keycard opens its vault and the way inward from its gate room, which in the outer ring is where you start.
+  Locked caches in earlier rings reward returning later.
+- Abilities and weapons are spread evenly over the rooms. Abilities open no doors. See `GAMEPLAY.md` for what they do.
+- About 16 small rooms have a portal, the first of them 3 doors from the start. Portals are dead until someone switches them
+  on. After 6 seconds such a portal opens to the world of another player, about 5 doors from them, and joins the two worlds
+  both ways for as long as both exist.
+- Whoever opens a portal gets a tracker for the rest of that life. In the world of another player it shows where they are.
+- The HUD counts the hunters in your world: players who came from another. A portal glows like embers for 2.5 minutes after
+  someone went through, and counts at its foot how often that happened.
+- Nobody new gets into a world during its first minute.
+- The generator, in a room of the outer ring, powers the door to the core.
 - Dying ends the run: you restart with a sidearm in a brand new world, with no abilities or map. What you carried drops
   where you fell, and killing a player also pays out their bounty. Your old world lasts until any visitors leave it.
 - One unoxcyte hunts you in each world, starting from an unox ship vein. A radar in hand shows it on the map.
@@ -121,6 +130,15 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
 | Popping a bladder | Launches everything near it |
 | Water on lava, frost | Makes obsidian; frost also turns water to ice |
 
+## Player records
+
+Servers keep the kills and deaths of every player, over all their lives, in an SQLite file: `players.db` in the folder the
+dedicated server runs in, or in the game's user folder when hosting from the game. A kill is another player killed, a death is
+any death. Players are told apart by a secret that the game makes on first start (`player.id` in the user folder). Each server
+only gets a hash of it, different for each server. Look at the records with
+
+    sqlite3 players.db "SELECT name, kills, deaths FROM players ORDER BY kills DESC"
+
 ## Layout
 
 - `sim/` Zig rules: world generation, tiles, movement, fluids and fire, inventory, weapons, creatures and the boss. Recorded
@@ -132,7 +150,8 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
   world, and fails if it falls behind: `./dev load --players 500,4000 --seconds 10`, or `--connect address:port` for one
   that is already running
 - `server/test/load/crowd.zig` runs the real rules for one crowded room, and measures the traffic of a trial format
-  (`Swarm.zig`) that the game does not use yet: `./dev crowd --players 500 --weapons smg,sidearm --hz 10 --max-shots 200`
+  (`Swarm.zig`) that the game does not use yet: `./dev crowd --players 500 --weapons smg,sidearm --hz 10 --max-shots 200`.
+  With `--replay yes --loss 2` it also checks how well a client that loses 2% of packets works out hits, health and deaths
 - `core/` plain C# with no Godot reference: client state, client half of the protocol, art baking. `core/Core.csproj`
   builds `server/` into the native library that `core/Native/` and `core/Net/LocalServer.cs` call
 - `src/` Godot side: input, rendering, UI
@@ -140,7 +159,7 @@ inventory, runs from green to red. Hold the weapon and craft a repair (1 chitin,
   played with emulated key and mouse events through gdUnit4. Rules and server have their own tests in `sim/` and `server/`
 
 Sounds are in `sounds/`, and `src/Sounds.cs` works out when to play them from what the client sees. The volume is in the main
-and pause menus. Every sound and its license is listed in `ATTRIBUTION.md`; a test fails if one is missing there.
+menu and under Settings in the game menu. Every sound and its license is listed in `ATTRIBUTION.md`; a test fails if one is missing there.
 
 Art is geometry baked to pixels on first use (`core/Art/Voxel.cs`); every sprite is a method in `core/Art/Models.cs`.
 Weapon numbers and creature stats are tables in `sim/src/defs.zig`. `core/Sim/Defs.cs` only adds names and descriptions.

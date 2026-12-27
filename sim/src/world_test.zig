@@ -2,9 +2,13 @@
 const std = @import("std");
 const World = @import("World.zig");
 const RoomBuilder = @import("RoomBuilder.zig");
+const CellSim = @import("CellSim.zig");
 const Rng = @import("Rng.zig");
+const Room = @import("Room.zig");
 const Trail = @import("Trail.zig");
-const Ability = @import("body.zig").Ability;
+const body = @import("body.zig");
+const player = @import("player.zig");
+const Ability = body.Ability;
 const testing = std.testing;
 const expect = testing.expect;
 
@@ -34,7 +38,7 @@ fn explore(w: *const World, seed: u64, forbidden: Ability) !Run {
         }
         const step = pick orelse return .{ .won = false, .returns = returns };
         if (step.to.ring > step.from.ring) {
-            try testing.expectEqual(.portal, step.from.kind);
+            try testing.expectEqual(.gate, step.from.kind);
             returns += 1;
         }
         visited.set(step.to.id);
@@ -87,9 +91,9 @@ test "the generator needs no keys, vaults do, and doors agree on both sides" {
         var w: World = try .init(testing.allocator, seed);
         defer w.deinit(testing.allocator);
         starts.insert(w.rooms[0].theme);
-        var portals: usize = 0;
+        var gates: usize = 0;
         for (w.rooms) |*n| {
-            portals += @intFromBool(n.kind == .portal);
+            gates += @intFromBool(n.kind == .gate);
             for (n.exits()) |e| {
                 secrets += @intFromBool(e.secret);
                 if (n.kind == .vault) try testing.expectEqual(World.keyOf(n.ring), e.gate);
@@ -101,7 +105,7 @@ test "the generator needs no keys, vaults do, and doors agree on both sides" {
                 try testing.expectEqual(e.secret, back.secret);
             }
         }
-        try testing.expectEqual(3, portals);
+        try testing.expectEqual(3, gates);
 
         var open: std.StaticBitSet(512) = .empty;
         open.set(0);
@@ -114,6 +118,30 @@ test "the generator needs no keys, vaults do, and doors agree on both sides" {
     }
     try expect(secrets > 200);
     try testing.expectEqual(@typeInfo(World.Theme).@"enum".field_names.len, starts.count());
+}
+
+test "portals are many, spread out, and there is one close to the start that needs no card" {
+    for (0..150) |seed| {
+        var w: World = try .init(testing.allocator, seed);
+        defer w.deinit(testing.allocator);
+        var nearest: i32 = 99;
+        var portals: usize = 0;
+        var rings: [World.ring_count]usize = @splat(0);
+        for (w.rooms) |*n| {
+            if (n.kind != .portal) continue;
+            portals += 1;
+            rings[n.ring] += 1;
+            try testing.expectEqual(1, n.cw * n.ch);
+            for (n.exits()) |e| try expect(w.rooms[e.neighbor].kind != .portal);
+            var walk: World.Walk = undefined;
+            World.route(w.rooms, 0, n.id, &walk);
+            nearest = @min(nearest, walk.hops());
+        }
+        errdefer std.debug.print("seed {d}: {d} portals {any}, first after {d}\n", .{ seed, portals, rings, nearest });
+        try expect(nearest >= World.first_portal and nearest <= 5);
+        try expect(portals >= 10 and portals <= World.max_portals);
+        for (rings) |n| try expect(n >= 1);
+    }
 }
 
 test "abilities and weapons are spread evenly, and pieces of a card apart" {
@@ -140,6 +168,98 @@ test "abilities and weapons are spread evenly, and pieces of a card apart" {
     }
 }
 
+/// Runs at the cliff from many distances, jumps, and uses whatever these abilities are good for on the way up.
+fn climbs(b: *const RoomBuilder, abilities: u32, rng: *Rng) bool {
+    const perch = b.perch.?;
+    const g = b.f.view();
+    const mid: i32 = @as(i32, b.node.cliff_x) * RoomBuilder.cell_w + RoomBuilder.cell_w / 2;
+    const toward = perch.x > mid;
+    for (0..240) |n| {
+        const back: i32 = @intCast(n % 24);
+        var s: player.MoveState = .{ .pos = .init(@floatFromInt((mid + if (toward) -back else back) * 8), 27 * 8 - player.half.y) };
+        const run = rng.below(70);
+        const second = 15 + rng.below(15);
+        const lift = n % 2 == 0;
+        for (0..220) |t| {
+            const up = t >= run and t < run + second;
+            const again = t > run + second;
+            const ahead = !lift or t < run or t > run + second + 12;
+            player.step(&s, .{ .buttons = .{
+                .left = ahead and !toward,
+                .right = ahead and toward,
+                .up = again and t < run + second + 12,
+                .jump = up or again,
+                .dash = again,
+            } }, g, &.{}, abilities);
+            if (s.ground and @abs(s.pos.x / 8 - @as(f32, @floatFromInt(perch.x))) < 8 and s.pos.y < @as(f32, @floatFromInt(perch.y * 8 + 8))) return true;
+        }
+    }
+    return false;
+}
+
+test "nearly every world has a cliff that takes the right ability, which is to be found on the near side" {
+    const b: *RoomBuilder = try .create(testing.allocator);
+    defer b.destroy(testing.allocator);
+    const dash = body.worn(.phase_dash, 1);
+    const rocket = body.worn(.rocket_jump, 1);
+    const jetpack = body.worn(.jetpack, 1);
+    const other = body.worn(.power_jump, 3) | body.worn(.thermal_shell, 1);
+    var first_ring: usize = 0;
+    const worlds = 100;
+    for (0..worlds) |seed| {
+        var w: World = try .init(testing.allocator, seed);
+        defer w.deinit(testing.allocator);
+        for (w.rooms) |*n| {
+            if (n.cliff == .none) continue;
+            first_ring += @intFromBool(n.ring == 0);
+            errdefer std.debug.print("seed {d} room {d} {t} {t}\n", .{ seed, n.id, n.theme, n.cliff });
+            var near: usize = 0;
+            const open = w.openWithout(n.ring);
+            for (w.rooms) |*o| {
+                if (open.isSet(o.id) and o.cliff == .none) near += @intFromBool(o.prize == .jetpack or (n.cliff == .leap and (o.prize == .phase_dash or o.prize == .rocket_jump)));
+            }
+            try expect(near > 0);
+            if (seed >= 12) continue;
+            b.build(&w, n);
+            var rng: Rng = .init(seed);
+            try expect(!climbs(b, other, &rng));
+            try expect(climbs(b, jetpack, &rng));
+            try testing.expectEqual(n.cliff == .leap, climbs(b, dash, &rng));
+            try testing.expectEqual(n.cliff == .leap, climbs(b, rocket, &rng));
+        }
+    }
+    errdefer std.debug.print("{d} of {d}\n", .{ first_ring, worlds });
+    try expect(first_ring * 100 >= worlds * 95);
+}
+
+test "no dead end is for nothing, and no creature starts inside a wall" {
+    const b: *RoomBuilder = try .create(testing.allocator);
+    defer b.destroy(testing.allocator);
+    var ends: usize = 0;
+    for (0..8) |seed| {
+        var w: World = try .init(testing.allocator, seed);
+        defer w.deinit(testing.allocator);
+        for (w.rooms) |*n| {
+            errdefer std.debug.print("seed {d} room {d} {t} {t}\n", .{ seed, n.id, n.kind, n.theme });
+            b.build(&w, n);
+            ends += b.ends.len;
+            for (b.ends.buf[0..b.ends.len]) |end| {
+                const rewarded = for (b.spawns.buf[0..b.spawns.len]) |s| {
+                    if (s.kind == .flora or s.kind == .lamp or s.kind == .creature) continue;
+                    if (@abs(s.pos.x / 8 - @as(f32, @floatFromInt(end.x))) < 13 and @abs(s.pos.y / 8 - @as(f32, @floatFromInt(end.y))) < 3) break true;
+                } else false;
+                try expect(rewarded);
+            }
+            var r: Room = try .init(testing.allocator, b.options());
+            defer r.deinit(testing.allocator);
+            for (r.ents()) |*e| {
+                if (e.kind == .creature) try expect(!body.overlaps(r.field.view(), e.pos, e.half));
+            }
+        }
+    }
+    try expect(ends > 1000);
+}
+
 test "every door and prize is within reach without upgrades" {
     const b: *RoomBuilder = try .create(testing.allocator);
     defer b.destroy(testing.allocator);
@@ -156,7 +276,12 @@ test "every door and prize is within reach without upgrades" {
             const door = RoomBuilder.doorTile(n, n.exits()[0]);
             b.flood.run(b.f.view(), door.x, door.y);
             for (b.spawns.buf[0..b.spawns.len]) |s| switch (s.kind) {
-                .ability, .part, .weapon, .portal, .module, .generator => {
+                .part, .lamp => |k| if (k == .part) {
+                    const x: i32 = @intFromFloat(s.pos.x / 8);
+                    const y: i32 = @intFromFloat(s.pos.y / 8);
+                    try testing.expectEqual(n.cliff == .none, b.flood.reaches(x, y - 1) or b.flood.reaches(x - 1, y - 1));
+                },
+                .ability, .weapon, .portal, .generator => {
                     const x: i32 = @intFromFloat(s.pos.x / 8);
                     const y: i32 = @intFromFloat(s.pos.y / 8);
                     try expect(b.flood.reaches(x, y - 1) or b.flood.reaches(x - 1, y - 1));
@@ -237,8 +362,38 @@ test "lockdowns are common in bases, and have their terminals far apart within r
     try expect(rigged * 100 > bases * 15 and rigged * 100 < bases * 50);
 }
 
+test "nothing flows in a new room, and no fluid stands in a door to somewhere dry" {
+    const b: *RoomBuilder = try .create(testing.allocator);
+    defer b.destroy(testing.allocator);
+    for (0..12) |seed| {
+        var w: World = try .init(testing.allocator, seed);
+        defer w.deinit(testing.allocator);
+        for (w.rooms) |*n| {
+            errdefer std.debug.print("seed {d} room {d} {t} {t}\n", .{ seed, n.id, n.kind, n.theme });
+            b.build(&w, n);
+            for (n.exits()) |e| {
+                const there = w.rooms[e.neighbor].theme;
+                if (n.theme == .magma) try expect(there != .flooded and there != .ice);
+                if (e.secret) continue;
+                const door = RoomBuilder.doorTile(n, e);
+                const c = switch (e.side) {
+                    .left => b.f.at(0, door.y),
+                    .right => b.f.at(b.f.w - 1, door.y),
+                    .up => continue,
+                    .down => b.f.at(door.x, b.f.h - 1),
+                };
+                try expect(c.fluid != .lava);
+                if (!there.hasPuddles()) try testing.expectEqual(.none, c.fluid);
+            }
+            var cells: CellSim = .{};
+            var rng: Rng = .init(seed);
+            for (0..8) |_| try testing.expectEqual(0, cells.step(&b.f, &rng));
+        }
+    }
+}
+
 /// Of the graph and of every tile, gate and spawn. A change here means existing seeds now make different worlds.
-const recorded: u64 = 6022467651332935144;
+const recorded: u64 = 15712978309161587972;
 
 test "seeds make the worlds they always made" {
     const b: *RoomBuilder = try .create(testing.allocator);
@@ -248,7 +403,7 @@ test "seeds make the worlds they always made" {
         var w: World = try .init(testing.allocator, seed);
         defer w.deinit(testing.allocator);
         for (w.rooms) |*n| {
-            for ([_]i32{ n.x, n.y, n.cw, n.ch, n.ring, @backingInt(n.kind), @backingInt(n.theme), @backingInt(n.prize), @intFromBool(n.armed), n.part orelse 9 }) |v| h.update(std.mem.asBytes(&v));
+            for ([_]i32{ n.x, n.y, n.cw, n.ch, n.ring, @backingInt(n.kind), @backingInt(n.theme), @backingInt(n.prize), @intFromBool(n.armed), n.part orelse 9, @backingInt(n.cliff) }) |v| h.update(std.mem.asBytes(&v));
             for (n.exits()) |e| {
                 for ([_]i32{ e.cell.x, e.cell.y, e.neighbor, @backingInt(e.side), @backingInt(e.gate), @intFromBool(e.secret) }) |v| h.update(std.mem.asBytes(&v));
             }

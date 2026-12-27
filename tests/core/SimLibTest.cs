@@ -90,7 +90,7 @@ public class SimLibTest
         AssertThat(bag.WouldMove(shotgun, Zone.Hands, 2, 0, 0)).IsTrue();
         AssertThat(bag.WouldMove(shotgun, Zone.Hands, 3, 0, 0)).IsFalse();
         AssertThat(bag.WouldMove(shotgun, Zone.Body, 2, 0, 0)).IsFalse();
-        AssertThat(bag.WouldMove(shotgun, Zone.Pack, 7, 0, 0)).IsFalse();
+        AssertThat(bag.WouldMove(shotgun, Zone.Pack, 9, 0, 0)).IsFalse();
         AssertThat(shotgun.X).IsEqual(0);
         AssertThat(bag.CanCraft(1)).IsFalse();
         bag.Items.Add(Of(3, PickupKind.Ingredient, (int)Ingredient.Circuit, Zone.Pack, 1));

@@ -5,6 +5,7 @@ const sim = @import("sim");
 const protocol = @import("protocol.zig");
 pub const Match = @import("Match.zig");
 const Stream = @import("Stream.zig");
+const Records = @import("Records.zig");
 const Address = std.Io.net.IpAddress;
 const SipHash = std.crypto.auth.siphash.SipHash64(2, 4);
 
@@ -56,6 +57,8 @@ pub fn init(gpa: std.mem.Allocator, cfg: Config, keys: std.Random) !Server {
     @memset(matches, null);
     var s: Server = .{ .gpa = gpa, .cfg = cfg, .tools = tools, .players = players, .free = free, .free_len = cfg.capacity, .matches = matches, .keys = keys, .secret = undefined };
     keys.bytes(&s.secret);
+    s.cfg.match.spray_seed = keys.int(u32);
+    s.cfg.match.secret = keys.int(u64);
     return s;
 }
 
@@ -143,27 +146,30 @@ fn greet(s: *Server, from: Address, r: *protocol.Reader, out: anytype) error{Tru
     const version = try r.int(u16);
     const nonce = try r.int(u64);
     const cookie = try r.int(u64);
+    const token = (try r.bytes(protocol.token_size))[0..protocol.token_size];
     const name = try r.text();
     if (version != protocol.version) return refuse(from, nonce, .version, out);
     if (cookie != s.cookieFor(from, nonce)) {
-        var buf: [24]u8 = undefined;
+        var buf: [32]u8 = undefined;
         var w: protocol.Writer = .{ .buf = &buf };
         w.tag(protocol.Tell.challenge);
         w.int(u64, nonce);
         w.int(u64, s.cookieFor(from, nonce));
+        w.int(u64, if (s.tools.records) |*kept| kept.salt else 0);
         return out.send(from, w.written());
     }
     const back = s.known(from, nonce);
     // They will ask again.
     if (back == null and s.free_len > 0 and !s.tools.may_make_world) return;
-    const slot = back orelse s.admit(from, nonce, name) orelse return refuse(from, nonce, .full, out);
-    var buf: [24]u8 = undefined;
+    const slot = back orelse s.admit(from, nonce, token, name) orelse return refuse(from, nonce, .full, out);
+    var buf: [32]u8 = undefined;
     var w: protocol.Writer = .{ .buf = &buf };
     w.tag(protocol.Tell.welcome);
     w.int(u64, nonce);
     w.int(u32, slot);
     w.int(u64, s.players[slot].key);
     w.int(u8, @intCast(slot % Match.seats + 1));
+    w.int(u32, s.cfg.match.spray_seed);
     out.send(from, w.written());
 }
 
@@ -185,7 +191,7 @@ fn known(s: *const Server, from: Address, nonce: u64) ?u32 {
 }
 
 /// Null if every slot is taken or there is no memory for another world.
-fn admit(s: *Server, from: Address, nonce: u64, name: []const u8) ?u32 {
+fn admit(s: *Server, from: Address, nonce: u64, token: *const [protocol.token_size]u8, name: []const u8) ?u32 {
     if (s.free_len == 0) return null;
     const slot = s.free[s.free_len - 1];
     const group = slot / Match.seats;
@@ -193,6 +199,7 @@ fn admit(s: *Server, from: Address, nonce: u64, name: []const u8) ?u32 {
         const m = s.gpa.create(Match) catch return null;
         var cfg = s.cfg.match;
         if (group > 0) cfg.seed = sim.Rng.hash(cfg.seed, group, 0, 0);
+        cfg.secret = sim.Rng.hash(cfg.secret, group, 0, 0);
         m.* = .init(s.tools, cfg);
         s.matches[group] = m;
     }
@@ -201,8 +208,20 @@ fn admit(s: *Server, from: Address, nonce: u64, name: []const u8) ?u32 {
         return null;
     };
     s.free_len -= 1;
+    s.recognize(s.seatOf(slot), token);
     s.players[slot] = .{ .live = true, .address = from, .key = s.keys.int(u64), .nonce = nonce, .heard = s.now };
     return slot;
+}
+
+/// Only a hash of the token is kept, so the file with the scores does not let anyone pass for someone else.
+fn recognize(s: *Server, seat: *Match.Seat, token: *const [protocol.token_size]u8) void {
+    const records = if (s.tools.records) |*r| r else return;
+    if (std.mem.allEqual(u8, token, 0)) return;
+    var id: Records.Id = undefined;
+    std.crypto.hash.Blake3.hash(token, &id, .{});
+    seat.record = id;
+    const score = records.find(&id);
+    s.tools.log.add("{s}: {d} KILLS, {d} DEATHS IN ALL", .{ seat.name(), score.kills, score.deaths });
 }
 
 fn drop(s: *Server, slot: u32) void {
@@ -240,10 +259,14 @@ pub fn tick(s: *Server, out: anytype) void {
             if (seat.live) seat.stream.flush(a, out);
         }
     }
+    if (s.now % rate == 0) if (s.tools.records) |*r| {
+        if (!r.flush()) s.tools.log.add("CANNOT SAVE SCORES: {s}", .{r.failure()});
+    };
 }
 
 test {
     _ = protocol;
     _ = Stream;
+    _ = Records;
     _ = @import("server_test.zig");
 }

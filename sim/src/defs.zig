@@ -40,6 +40,7 @@ pub const WeaponType = enum(u8) {
     mine_launcher,
     bomb_launcher,
     radar,
+    scanner,
 
     pub fn info(t: WeaponType) WeaponInfo {
         return weapons[@backingInt(t)];
@@ -59,11 +60,6 @@ pub const WeaponType = enum(u8) {
         }
         return .none;
     }
-
-    /// Limited by heat instead of ammunition.
-    pub fn heats(t: WeaponType) bool {
-        return t.kind() == .laser or t.kind() == .freeze_ray;
-    }
 };
 
 pub const Module = enum(u8) { vital, overclock, capacitor, plating, servo, loader };
@@ -75,7 +71,7 @@ pub fn count(comptime T: type) comptime_int {
 }
 
 /// Cooldown is seconds between shots or swings. Mag 0 means the weapon runs on heat or needs no ammo. Life is how many
-/// shots, swings or beam seconds a weapon lasts before it breaks; 0 never wears. A weapon with a base is that weapon in
+/// shots, swings or seconds in use a weapon lasts before it breaks; 0 never wears. A weapon with a base is that weapon in
 /// the other size: it behaves the same, scaled by its own numbers and by how many hands it takes.
 pub const WeaponInfo = extern struct {
     hands: u8,
@@ -90,41 +86,42 @@ pub const WeaponInfo = extern struct {
 
 const weapons = [count(WeaponType)]WeaponInfo{
     .{ .hands = 1, .type = .kinetic, .base = .none, .damage = 0, .cooldown = 1, .mag = 0, .reload = 0, .life = 0 }, // none
-    .{ .hands = 1, .type = .kinetic, .base = .none, .damage = 10, .cooldown = 0.2, .mag = 12, .reload = 0.9, .life = 0 }, // sidearm
+    .{ .hands = 1, .type = .kinetic, .base = .none, .damage = 10, .cooldown = 0.34, .mag = 12, .reload = 0.9, .life = 0 }, // sidearm
     .{ .hands = 2, .type = .kinetic, .base = .none, .damage = 8, .cooldown = 0.075, .mag = 40, .reload = 1.6, .life = 700 }, // machine_gun
     .{ .hands = 2, .type = .kinetic, .base = .none, .damage = 10, .cooldown = 0.65, .mag = 5, .reload = 1.7, .life = 120 }, // shotgun
     .{ .hands = 2, .type = .kinetic, .base = .none, .damage = 90, .cooldown = 0.3, .mag = 1, .reload = 2.2, .life = 70 }, // sniper
     .{ .hands = 2, .type = .energy, .base = .none, .damage = 19, .cooldown = 0, .mag = 0, .reload = 0, .life = 80 }, // laser
     .{ .hands = 2, .type = .shock, .base = .none, .damage = 17, .cooldown = 0.24, .mag = 14, .reload = 1.4, .life = 300 }, // lightning
-    .{ .hands = 1, .type = .blade, .base = .none, .damage = 24, .cooldown = 0.36, .mag = 0, .reload = 0, .life = 0 }, // saber
+    .{ .hands = 1, .type = .blade, .base = .none, .damage = 24, .cooldown = 0.36, .mag = 0, .reload = 0, .life = 160 }, // saber
     .{ .hands = 2, .type = .blade, .base = .none, .damage = 44, .cooldown = 0.62, .mag = 0, .reload = 0, .life = 200 }, // halberd
-    .{ .hands = 1, .type = .shock, .base = .none, .damage = 9, .cooldown = 0.12, .mag = 0, .reload = 0, .life = 0 }, // nunchuks
+    .{ .hands = 1, .type = .shock, .base = .none, .damage = 9, .cooldown = 0.12, .mag = 0, .reload = 0, .life = 500 }, // nunchuks
     .{ .hands = 2, .type = .blast, .base = .none, .damage = 40, .cooldown = 0.4, .mag = 4, .reload = 2.4, .life = 80 }, // missiles
-    .{ .hands = 1, .type = .blast, .base = .none, .damage = 70, .cooldown = 0.35, .mag = 4, .reload = 2.6, .life = 0 }, // bombs
+    .{ .hands = 1, .type = .blast, .base = .none, .damage = 70, .cooldown = 0.35, .mag = 4, .reload = 2.6, .life = 55 }, // bombs
     .{ .hands = 2, .type = .fire, .base = .none, .damage = 14, .cooldown = 0.7, .mag = 3, .reload = 2.0, .life = 70 }, // napalm
     .{ .hands = 2, .type = .cold, .base = .none, .damage = 9, .cooldown = 0, .mag = 0, .reload = 0, .life = 80 }, // freeze_ray
     .{ .hands = 2, .type = .fire, .base = .none, .damage = 4, .cooldown = 0.05, .mag = 70, .reload = 2.1, .life = 1100 }, // flame_thrower
     .{ .hands = 2, .type = .blast, .base = .none, .damage = 58, .cooldown = 0.55, .mag = 4, .reload = 2.1, .life = 90 }, // grenades
-    .{ .hands = 1, .type = .energy, .base = .none, .damage = 8, .cooldown = 0.7, .mag = 3, .reload = 2.2, .life = 0 }, // swapper
-    .{ .hands = 1, .type = .kinetic, .base = .none, .damage = 11, .cooldown = 0.3, .mag = 9, .reload = 1.4, .life = 0 }, // ricochet
-    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 0.5, .mag = 2, .reload = 4, .life = 0 }, // wall_gun
-    .{ .hands = 1, .type = .blast, .base = .none, .damage = 62, .cooldown = 0.45, .mag = 3, .reload = 2.6, .life = 0 }, // mines
-    .{ .hands = 1, .type = .kinetic, .base = .machine_gun, .damage = 6, .cooldown = 0.085, .mag = 22, .reload = 1.8, .life = 0 }, // smg
-    .{ .hands = 1, .type = .kinetic, .base = .shotgun, .damage = 9, .cooldown = 0.5, .mag = 2, .reload = 2, .life = 0 }, // sawn_off
-    .{ .hands = 1, .type = .kinetic, .base = .sniper, .damage = 42, .cooldown = 0.45, .mag = 2, .reload = 2.6, .life = 0 }, // hand_cannon
-    .{ .hands = 1, .type = .energy, .base = .laser, .damage = 11, .cooldown = 0, .mag = 0, .reload = 0, .life = 0 }, // laser_pistol
-    .{ .hands = 1, .type = .shock, .base = .lightning, .damage = 12, .cooldown = 0.32, .mag = 7, .reload = 1.7, .life = 0 }, // shock_pistol
-    .{ .hands = 1, .type = .blast, .base = .missiles, .damage = 24, .cooldown = 0.45, .mag = 2, .reload = 2.8, .life = 0 }, // micro_seekers
-    .{ .hands = 1, .type = .fire, .base = .napalm, .damage = 9, .cooldown = 0.7, .mag = 1, .reload = 2.3, .life = 0 }, // napalm_pistol
-    .{ .hands = 1, .type = .cold, .base = .freeze_ray, .damage = 6, .cooldown = 0, .mag = 0, .reload = 0, .life = 0 }, // frost_pistol
-    .{ .hands = 1, .type = .fire, .base = .flame_thrower, .damage = 3, .cooldown = 0.06, .mag = 34, .reload = 2.4, .life = 0 }, // torch
-    .{ .hands = 1, .type = .blast, .base = .grenades, .damage = 42, .cooldown = 0.6, .mag = 2, .reload = 2.5, .life = 0 }, // grenade_pistol
+    .{ .hands = 1, .type = .energy, .base = .none, .damage = 8, .cooldown = 0.7, .mag = 3, .reload = 2.2, .life = 60 }, // swapper
+    .{ .hands = 1, .type = .kinetic, .base = .none, .damage = 11, .cooldown = 0.3, .mag = 9, .reload = 1.4, .life = 110 }, // ricochet
+    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 0.5, .mag = 2, .reload = 4, .life = 35 }, // wall_gun
+    .{ .hands = 1, .type = .blast, .base = .none, .damage = 62, .cooldown = 0.45, .mag = 3, .reload = 2.6, .life = 40 }, // mines
+    .{ .hands = 1, .type = .kinetic, .base = .machine_gun, .damage = 6, .cooldown = 0.085, .mag = 22, .reload = 1.8, .life = 450 }, // smg
+    .{ .hands = 1, .type = .kinetic, .base = .shotgun, .damage = 9, .cooldown = 0.5, .mag = 2, .reload = 2, .life = 75 }, // sawn_off
+    .{ .hands = 1, .type = .kinetic, .base = .sniper, .damage = 42, .cooldown = 0.45, .mag = 2, .reload = 2.6, .life = 45 }, // hand_cannon
+    .{ .hands = 1, .type = .energy, .base = .laser, .damage = 11, .cooldown = 0, .mag = 0, .reload = 0, .life = 50 }, // laser_pistol
+    .{ .hands = 1, .type = .shock, .base = .lightning, .damage = 12, .cooldown = 0.32, .mag = 7, .reload = 1.7, .life = 190 }, // shock_pistol
+    .{ .hands = 1, .type = .blast, .base = .missiles, .damage = 24, .cooldown = 0.45, .mag = 2, .reload = 2.8, .life = 45 }, // micro_seekers
+    .{ .hands = 1, .type = .fire, .base = .napalm, .damage = 9, .cooldown = 0.7, .mag = 1, .reload = 2.3, .life = 40 }, // napalm_pistol
+    .{ .hands = 1, .type = .cold, .base = .freeze_ray, .damage = 6, .cooldown = 0, .mag = 0, .reload = 0, .life = 50 }, // frost_pistol
+    .{ .hands = 1, .type = .fire, .base = .flame_thrower, .damage = 3, .cooldown = 0.06, .mag = 34, .reload = 2.4, .life = 700 }, // torch
+    .{ .hands = 1, .type = .blast, .base = .grenades, .damage = 42, .cooldown = 0.6, .mag = 2, .reload = 2.5, .life = 55 }, // grenade_pistol
     .{ .hands = 2, .type = .energy, .base = .swapper, .damage = 24, .cooldown = 0.6, .mag = 6, .reload = 1.6, .life = 110 }, // swap_cannon
     .{ .hands = 2, .type = .kinetic, .base = .ricochet, .damage = 13, .cooldown = 0.42, .mag = 14, .reload = 1.2, .life = 150 }, // disc_cannon
     .{ .hands = 2, .type = .energy, .base = .wall_gun, .damage = 0, .cooldown = 0.6, .mag = 4, .reload = 2.8, .life = 60 }, // rampart
     .{ .hands = 2, .type = .blast, .base = .mines, .damage = 66, .cooldown = 0.7, .mag = 5, .reload = 2, .life = 60 }, // mine_launcher
     .{ .hands = 2, .type = .blast, .base = .bombs, .damage = 92, .cooldown = 0.4, .mag = 7, .reload = 2, .life = 100 }, // bomb_launcher
-    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 1, .mag = 0, .reload = 0, .life = 0 }, // radar
+    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 1, .mag = 0, .reload = 0, .life = 300 }, // radar
+    .{ .hands = 1, .type = .energy, .base = .none, .damage = 0, .cooldown = 1, .mag = 0, .reload = 0, .life = 0 }, // scanner
 };
 
 pub const loot = struct {
@@ -162,6 +159,7 @@ pub const Species = enum(u8) {
     eel,
     phage,
     unoxcyte,
+    shardback,
 
     pub fn info(s: Species) *const SpeciesInfo {
         return &species[@backingInt(s)];
@@ -181,6 +179,7 @@ pub const Species = enum(u8) {
             .eel => .{ .prey = .initMany(&.{ .skitter, .mosshorn }), .eats = .initMany(&.{ .biomass, .chitin }) },
             .phage => .{ .prey = .initMany(&.{ .skitter, .burrower }), .eats = .initMany(&.{.biomass}) },
             .unoxcyte => .{},
+            .shardback => .{ .eats = .initMany(&.{.crystal}) },
         };
     }
 
@@ -190,7 +189,7 @@ pub const Species = enum(u8) {
             .skitter, .phage => .{ 2, 4 },
             .bulwark, .stalker, .unoxcyte => .{ 1, 1 },
             .volt_jelly, .emberback, .rimewing => .{ 1, 3 },
-            .burrower, .sentry, .eel => .{ 1, 2 },
+            .burrower, .sentry, .eel, .shardback => .{ 1, 2 },
             .mosshorn => .{ 3, 5 },
         };
     }
@@ -241,6 +240,7 @@ const species = [count(Species)]SpeciesInfo{
     .{ .hostile = true, .flies = true, .drop = .biomass, .drop_max = 2, .hp = 30, .half_w = 9, .half_h = 4, .speed = 150, .damage = 13, .sight = 170, .resist = .{ 1, 1, 0.7, 1.8, 0.5, 1.5, 1 } }, // eel
     .{ .hostile = false, .flies = true, .drop = .biomass, .drop_max = 2, .hp = 26, .half_w = 7, .half_h = 7, .speed = 88, .damage = 7, .sight = 170, .resist = .{ 1, 1.3, 1, 0.5, 1.9, 1, 1.5 } }, // phage
     .{ .hostile = true, .flies = false, .drop = .biomass, .drop_max = 1, .hp = 1600, .half_w = 24, .half_h = 22, .speed = 58, .damage = 5, .sight = 400, .resist = .{ 0.8, 1.2, 1, 1, 1.3, 1, 1 } }, // unoxcyte
+    .{ .hostile = true, .flies = false, .drop = .crystal, .drop_max = 3, .hp = 90, .half_w = 13, .half_h = 6, .speed = 30, .damage = 11, .sight = 160, .resist = .{ 0.7, 0.9, 0.4, 1, 1, 1.7, 0.8 } }, // shardback
 };
 
 pub const Cost = struct { item: Ingredient, count: i32 };

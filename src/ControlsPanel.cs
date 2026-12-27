@@ -2,7 +2,7 @@ using Godot;
 
 namespace Bounty;
 
-/// Lists every action with its two bindings. Click one, then press the new key or mouse button.
+/// The sound volume and every action with its two bindings. Click one, then press the new key or mouse button.
 public partial class ControlsPanel : VBoxContainer
 {
     const string Help = "CLICK A KEY TO CHANGE IT. RIGHT CLICK CLEARS IT";
@@ -10,7 +10,7 @@ public partial class ControlsPanel : VBoxContainer
     readonly Label _status = Ui.Label(Help, Ui.Dim);
     (string Name, int Slot)? _waiting;
 
-    public ControlsPanel(Action back)
+    public ControlsPanel()
     {
         AddChild(Ui.Label("CONTROLS", Ui.Gold));
         var columns = new HBoxContainer();
@@ -26,7 +26,7 @@ public partial class ControlsPanel : VBoxContainer
             foreach (Controls.Row r in part)
             {
                 Label label = Ui.Label(r.Label);
-                label.CustomMinimumSize = new Vector2(76, 0);
+                label.CustomMinimumSize = new Vector2(70, 0);
                 grid.AddChild(label);
                 for (int slot = 0; slot < 2; slot++) grid.AddChild(KeyButton(r.Name, slot));
             }
@@ -34,13 +34,11 @@ public partial class ControlsPanel : VBoxContainer
         AddChild(_status);
         AddChild(Ui.Label("HOLD CLIMB DOWN AND JUMP TO DROP THROUGH A PLATFORM", Ui.Dim));
         var row = new HBoxContainer();
-        row.AddChild(Ui.Button("BACK", back));
-        row.AddChild(Ui.Button("RESET ALL", () => { Controls.Reset(); Stop(Help); }));
+        row.AddChild(Volume.Button());
+        row.AddChild(Ui.Button("RESET CONTROLS", () => { Controls.Reset(); Stop(Help); }));
         AddChild(row);
         Refresh();
     }
-
-    public ControlsPanel() : this(() => { }) { }
 
     Button KeyButton(string name, int slot)
     {

@@ -65,5 +65,22 @@ public static class PixelFont
         ci.DrawString(Font, at, s, HorizontalAlignment.Left, -1, Size, c);
     }
 
+    /// Breaks text between words so that no line is wider than this.
+    public static IEnumerable<string> Wrap(string s, float width)
+    {
+        string line = "";
+        foreach (string word in s.Split(' '))
+        {
+            string longer = line.Length > 0 ? $"{line} {word}" : word;
+            if (line.Length > 0 && Width(longer) > width)
+            {
+                yield return line;
+                line = word;
+            }
+            else line = longer;
+        }
+        if (line.Length > 0) yield return line;
+    }
+
     public static float Width(string s) => s.Length * 6 - s.Count(c => c == ' ') * 2;
 }

@@ -13,6 +13,8 @@ public sealed class Ghost
     public byte Sub, Anim, A, B;
     public EntFlags Flags;
     public float Hp, Angle;
+    /// Health as its bar shows it, which follows the real one smoothly.
+    public float ShownHp;
     /// Where to draw it, and how far it goes between two updates.
     public Vector2 Pos, Vel;
     public uint Seen;
@@ -82,6 +84,8 @@ public sealed class GameClient
     readonly ILink _net;
     readonly string _name;
     readonly ulong _nonce = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(8));
+    readonly byte[]? _secret;
+    readonly byte[] _token = new byte[Wire.TokenSize];
     ulong _cookie, _key;
     uint _slot;
     readonly StreamReceiver _stream = new();
@@ -100,9 +104,11 @@ public sealed class GameClient
     bool _jumped;
     MoveState _move;
 
-    public GameClient(ILink net, string name)
+    /// Servers recognize whoever has the same secret, but never get to see it.
+    public GameClient(ILink net, string name, byte[]? secret = null)
     {
         _net = net;
+        _secret = secret;
         _name = new string(name.Where(c => c is >= ' ' and <= '~').Take(Wire.MaxName).ToArray());
     }
 
@@ -120,6 +126,10 @@ public sealed class GameClient
     public Vector2 Shown { get; private set; }
     public float Hp { get; private set; } = 100;
     public float MaxHp { get; private set; } = 100;
+    /// What the health bar shows, as a fraction.
+    public float ShownHp { get; private set; } = 1;
+    /// Same for everyone on the server. The pattern of a spray, like the pellets of a shotgun, is drawn from it.
+    public uint SpraySeed { get; private set; }
     public bool Alive { get; private set; }
     public string? KilledBy { get; private set; }
     public float Breath { get; private set; } = 1;
@@ -130,11 +140,29 @@ public sealed class GameClient
     public int Abilities { get; private set; }
     public Inventory Bag { get; } = new();
     public int BagVersion { get; private set; }
+    /// What this player has scanned in this life, oldest first.
+    public List<LogEntry> Logs { get; } = new();
     public Dictionary<int, Dictionary<int, RoomView>> Maps { get; } = new();
     public Dictionary<int, List<(int X, int Y, RoomKind Kind)>> Markers { get; } = new();
     /// What the radar in hand finds: 0 for the unoxcyte or a player's id, and where in cells of the map.
     public List<(int Who, float X, float Y)> Radar { get; } = new();
     public List<RosterEntry> Roster { get; } = new();
+    /// The world this player started this life in.
+    public int Home => Roster.FirstOrDefault(r => r.Id == Session).Home;
+    /// Players in this player's world who come from another.
+    public int Hunters => Roster.Count(r => r.Id != Session && r.World == Home && r.Home != Home);
+    /// Where the owner of the world this player broke into is, in cells of the map, if they have a tracker.
+    public (float X, float Y)? Prey
+    {
+        get
+        {
+            if (Room == null || Room.World == Home) return null;
+            int owner = Roster.FirstOrDefault(r => r.Home == Room.World).Id;
+            foreach (var (who, x, y) in Radar)
+                if (who != 0 && who == owner) return (x, y);
+            return null;
+        }
+    }
     public List<string> Toasts { get; } = new();
     /// Small things picked up since the interface last emptied this.
     public List<(PickupKind Kind, int Sub, int Count)> Gained { get; } = new();
@@ -182,9 +210,14 @@ public sealed class GameClient
             g.Follow(_clock);
             g.Age += PlayerMove.Dt;
             g.HurtFlash = MathF.Max(0, g.HurtFlash - PlayerMove.Dt);
+            g.ShownHp = Ease(g.ShownHp, g.Hp);
         }
+        ShownHp = Ease(ShownHp, Hp / MaxHp);
         Show(1);
     }
+
+    /// One tick of a health bar on its way.
+    static float Ease(float shown, float real) => MathF.Abs(real - shown) < 0.004f ? real : shown + (real - shown) * 0.2f;
 
     /// Puts everything where it is to be drawn this far, from 0 to 1, between the last tick but one and the last.
     public void Show(float part)
@@ -211,6 +244,7 @@ public sealed class GameClient
         w.U16(Wire.Version);
         w.U64(_nonce);
         w.U64(_cookie);
+        foreach (byte b in _token) w.U8(b);
         w.Text(_name);
         _net.Send(packet);
     }
@@ -262,6 +296,7 @@ public sealed class GameClient
     public void MoveItem(int id, Zone z, int x, int y, int rot) => Order(Wire.Command.Move, id, (int)z, x, y, rot);
     public void UseItem(int id) => Order(Wire.Command.Use, id);
     public void Spawn(PickupKind kind, int sub) => Order(Wire.Command.Conjure, (int)kind, sub);
+    public void Spawn(Species s) => Order(Wire.Command.Hatch, (int)s);
     public void SelectLayout(int layout) => Order(Wire.Command.SelectLayout, layout);
     public void ScrollLayout(int dir) => Order(Wire.Command.ScrollLayout, dir > 0 ? 1 : 0);
     public void Craft(int recipe) => Order(Wire.Command.Craft, recipe);
@@ -316,6 +351,8 @@ public sealed class GameClient
         {
             case Wire.Tell.Challenge:
                 _cookie = r.U64();
+                ulong salt = r.U64();
+                if (_secret != null && salt != 0) SHA256.HashData([.. _secret, .. BitConverter.GetBytes(salt)]).AsSpan(0, Wire.TokenSize).CopyTo(_token);
                 _nextHello = _tick;
                 break;
             case Wire.Tell.Refused:
@@ -325,6 +362,7 @@ public sealed class GameClient
                 _slot = r.U32();
                 _key = r.U64();
                 Session = r.U8();
+                SpraySeed = r.U32();
                 Link = LinkState.Joined;
                 _heard = _tick;
                 break;
@@ -340,6 +378,7 @@ public sealed class GameClient
                 Maps.Clear();
                 Markers.Clear();
                 Radar.Clear();
+                Logs.Clear();
                 break;
             case Wire.Message.Room: ReadRoom(r); break;
             case Wire.Message.Tiles: ReadTiles(r); break;
@@ -364,6 +403,13 @@ public sealed class GameClient
                 var (notice, item, sub, level) = ((NoticeKind)r.U8(), (PickupKind)r.U8(), r.U8(), r.U8());
                 Noticed.Add(notice);
                 if (notice == NoticeKind.Gained) Gained.Add((item, sub, level));
+                else if (notice == NoticeKind.Scanned)
+                {
+                    LogEntry seen = LogEntry.Of((EntKind)item, sub, level);
+                    if (Logs.Contains(seen)) break;
+                    Logs.Add(seen);
+                    Toasts.Add("LOGGED: " + seen.Name);
+                }
                 else Toasts.Add(Notices.Text(notice, item, sub, level));
                 break;
             case Wire.Message.Claimed:
@@ -499,6 +545,7 @@ public sealed class GameClient
         g.Anim = r.U8();
         float hp = r.Fraction();
         if (g.Seen != 0 && hp < g.Hp - 0.002f) g.HurtFlash = 0.08f;
+        if (g.Seen == 0) g.ShownHp = hp;
         g.Hp = hp;
         g.Angle = r.U8() / 256f * MathF.Tau;
         g.A = r.U8();

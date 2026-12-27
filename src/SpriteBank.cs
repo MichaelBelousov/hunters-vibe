@@ -42,6 +42,12 @@ public static class SpriteBank
         return Get((2, (int)s, st, f), () => Models.Creature(s, st, f));
     }
 
+    public static Pic ShardbackPart(int part, float grown, bool lit, float angle)
+    {
+        int step = Mathf.PosMod((int)MathF.Round(angle / MathF.Tau * Models.PartAngles), Models.PartAngles), size = part == 0 ? 0 : (int)(grown * Models.GrowSteps);
+        return Get((9, part, step, size * 2 + (lit ? 1 : 0)), () => Models.ShardbackPart(part, size, lit, step * MathF.Tau / Models.PartAngles));
+    }
+
     public static Pic Flora(Flora f, int variant) => Get((3, (int)f, variant % 3, 0), () => Models.FloraSprite(f, variant));
     public static Pic Prop(EntKind k, int frame) => Get((4, (int)k, frame, 0), () => Models.Prop(k, frame));
     public static Pic Boss(bool open, int phase) => Get((5, open ? 1 : 0, open ? phase : 0, 0), () => Models.Boss(open, phase));

@@ -7,7 +7,7 @@ const MoveState = @import("player.zig").MoveState;
 const Vec2 = @import("Vec2.zig").Vec2;
 
 pub const Kind = enum(u8) { player, creature, shot, pickup, flora, crate, lamp, terminal, portal, boss, bank, generator, lock };
-pub const ShotKind = enum(u8) { bullet, pellet, missile, bomb, napalm, ice_shard, bolt, orb, ember, seeker, flame, grenade, swap, disc, wall_seed, mine };
+pub const ShotKind = enum(u8) { bullet, pellet, missile, bomb, napalm, ice_shard, bolt, orb, ember, seeker, flame, grenade, swap, disc, wall_seed, mine, shard };
 pub const AiState = enum(u8) { idle, chase, windup, attack, recover };
 /// Seconds.
 pub const rise_time = 0.7;
@@ -73,6 +73,9 @@ pub const Player = struct {
     slam_cool: f32 = 0,
     fire_anim: f32 = 0,
     last_hit_by: Ref = .none,
+    /// Shots since update `volley` of the room.
+    pulls: u32 = 0,
+    volley: u32 = 0,
     /// Set when the client's copy of the bag is out of date.
     bag_changed: bool = true,
 
@@ -109,13 +112,22 @@ pub const Creature = struct {
     /// How the target was last seen, for the moments between its death and picking another.
     corpse: Sight = .{},
     home: Vec2,
+    /// Where it lives, if it followed someone out of there.
+    origin: ?Origin = null,
     hidden: bool,
     shots: i32 = 0,
     /// How firmly it holds its target, from 1 down to 0 for not at all.
     grip: f32 = 0,
+    /// Whether it is on the wall behind instead of the floor, and the seconds until it changes that.
+    crawling: bool = false,
+    shift: f32 = 0,
+    /// Seconds until it can turn around again.
+    turning: f32 = 0,
     /// Where it is going, whoever is around.
     away: ?Vec2 = null,
 };
+
+pub const Origin = struct { room: u16, home: Vec2 };
 
 pub const Sight = struct { pos: Vec2 = .zero, left: bool = false, wet: bool = false };
 
@@ -308,11 +320,31 @@ pub const FxKind = enum(u8) {
     frost,
     combo,
     thrust,
+    scan,
+
+    /// Whether nobody could tell from anything else they see that it happened.
+    pub fn matters(k: FxKind) bool {
+        return switch (k) {
+            .tracer, .arc, .beam, .slash, .explosion, .fireball, .pulse, .teleport, .frost, .death, .scan => true,
+            else => false,
+        };
+    }
 };
 
 pub const Combo = enum(u8) { shatter, thermal_shock, cook_off, overcharge, carom, live_wall };
 
 pub const Fx = extern struct { kind: FxKind, p: u8, a: Vec2, b: Vec2 };
+
+/// One pull of a trigger, however many shots came of it.
+pub const Fired = struct {
+    /// Index into the room's players.
+    player: u16,
+    weapon: defs.WeaponType,
+    /// Where a single bullet really goes, or the middle of a spray.
+    angle: f32,
+    /// The first of its shots, unless it made none.
+    uid: u32,
+};
 
 /// Something a player should be told. What to call it is up to the user interface.
 pub const Notice = extern struct {
@@ -322,9 +354,10 @@ pub const Notice = extern struct {
     item_kind: u8 = 0,
     item: u8 = 0,
     /// For `gained`, how many.
+    /// `scanned` holds the entity's kind and sub instead, and here the item if it is a pickup.
     level: u8 = 0,
 
-    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged, gained, locked_in, unlocked };
+    pub const Kind_ = enum(u8) { no_room, took_ability, took_idle_gear, took, took_to_pack, no_other_layout, nearly_broken, broke, boss_awake, boss_open, boss_enraged, gained, locked_in, unlocked, scanned };
 };
 
 pub const Event = extern struct {
